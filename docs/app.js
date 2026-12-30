@@ -22,7 +22,7 @@ const MAX_TILES = 7000;        // per area over all five kinds of map, to stay l
 // Average tile size by zoom (bytes), measured in mountain terrain
 const AVG = { 8: 91e3, 9: 135e3, 10: 119e3, 11: 141e3, 12: 136e3, 13: 126e3, 14: 108e3, 15: 68e3 };
 const AVG_GEO = { 8: 66e3, 9: 80e3, 10: 60e3, 11: 37e3, 12: 32e3, 13: 26e3, 14: 17e3, 15: 10e3 };
-const AVG_NLSC = { emap: 22e3, photo: 32e3, label: 6e3 };      // rough, from a few mountain tiles
+const AVG_NLSC = { emap: 22e3, photo: 32e3, label: 15e3 };      // rough, from a few mountain tiles
 // Block with no elevation in the source DEM, as TWD97 cell edges and as an outline to draw
 const GAP_E = [250830, 263470], GAP_N = [2704690, 2717430];
 const GAP = [[121.0083, 24.4488], [121.1328, 24.4488], [121.1329, 24.5636], [121.0083, 24.5637], [121.0083, 24.4488]];
@@ -34,7 +34,7 @@ const warn = t => { $('warn').textContent = t; $('warn').hidden = false; };
 // what was saved in this visit is also kept in memory, so the list stays right when the browser refuses to store it
 const mem = {};
 const load = (k, d) => { if (k in mem) return mem[k]; try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-const save = (k, v) => { mem[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* carry on without it */ } };
+const save = (k, v) => { mem[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };   // false: kept for this visit only
 const store = () => self.caches ? caches.open(CACHE) : Promise.reject(new Error('no storage'));
 
 // Without the tile list every elevation tile would be flat, so say so instead
@@ -207,7 +207,7 @@ $('b2d').onclick = () => is3d && set3d(false);
 $('b3d').onclick = () => !is3d && set3d(true);
 
 function setBase(name) {
-  if (!BASES[name]) name = 'slope';
+  if (!Object.hasOwn(BASES, name)) name = 'slope';
   $('base').value = name; save(K_BASE, name);
   for (const id of ['slope', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', BASES[name].includes(id) ? 'visible' : 'none');
 }
@@ -299,8 +299,11 @@ async function download(fix) {
   if (job) return;
   const ac = new AbortController(); job = ac;      // set before any wait, so a double tap cannot start two
   // A new view joins every saved area it touches into one; views it covers completely are dropped
-  const view = fix ? null : viewBox(), joined = fix ? [fix] : areas().filter(a => boxesOf(a).some(b => touches(b, view)));
-  const boxes = fix ? boxesOf(fix) : [...joined.flatMap(boxesOf).filter(b => !covers(view, b)), view];
+  // (areas saved before the general map and orthophoto were added stay apart until they are completed with 補齊,
+  // so that joining one never starts a much larger download than the estimate showed)
+  const view = fix ? null : viewBox(), joined = fix ? [fix] : areas().filter(a => a.v === 2 && boxesOf(a).some(b => touches(b, view)));
+  const old = joined.flatMap(boxesOf);
+  const boxes = fix ? boxesOf(fix) : old.some(b => covers(b, view)) ? old : [...old.filter(b => !covers(view, b)), view];
   const box = frame(boxes), list = tilesOf({ box, boxes }, true);
   let name = fix ? fix.name : $('name').value.trim() || joined[0]?.name;
   if (!name) { const used = new Set(areas().map(a => a.name)); let n = 1; while (used.has(`範圍 ${n}`)) n++; name = `範圍 ${n}`; }
@@ -346,9 +349,9 @@ async function download(fix) {
   } else {
     const entry = { id: joined[0]?.id ?? Date.now(), name, box, boxes, bytes, failed, v: 2, at: Date.now() };
     const gone = new Set(joined.map(a => a.id));
-    save(K_AREAS, [...areas().filter(a => !gone.has(a.id)), entry]);
+    const kept = save(K_AREAS, [...areas().filter(a => !gone.has(a.id)), entry]);
     if (!fix) $('name').value = '';
-    $('msg').textContent = lost ? `連線中斷或訊號太弱，「${name}」還缺 ${failed} 張圖。有網路時請按「補齊」。`
+    $('msg').textContent = !kept ? '手機儲存空間不足，這個範圍在重新開啟後不會出現在清單。請先刪除一些匯入的軌跡。' : lost ? `連線中斷或訊號太弱，「${name}」還缺 ${failed} 張圖。有網路時請按「補齊」。`
       : failed ? `「${name}」有 ${failed} 張圖沒下載成功，請按「補齊」。` : `「${name}」已可離線使用。`;
   }
   drawAreas(); showEstimate();
@@ -370,7 +373,7 @@ $('old').onclick = async () => {
   if (job) { $('msg').textContent = '下載中，請等下載完成再刪除。'; return; }
   const out = areas().filter(aged);
   if (!confirm(`刪除 ${out.length} 個超過 ${DAYS} 天的範圍？`)) return;
-  save(K_AREAS, areas().filter(a => !aged(a)));
+  save(K_AREAS, areas().filter(a => !aged(a))); $('msg').textContent = '';
   drawAreas(); await prune(out.flatMap(a => tilesOf(a, true).map(t => t.url)));
 };
 async function drawAreas() {
@@ -420,9 +423,15 @@ function parseTrack(text) {
   const ok = p => p.length === 2 && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90;      // also false for NaN
   const r6 = v => Math.round(parseFloat(v) * 1e6) / 1e6;
   const ll = el => [r6(el.getAttribute('lon')), r6(el.getAttribute('lat'))];
-  const pairs = s => s.trim().split(/\s+/).map(t => t.split(',').slice(0, 2).map(r6));       // KML: lon,lat,height
+  // KML: lon,lat,height separated by blanks; some files also put a blank after each comma
+  const pairs = s => s.trim().replace(/\s*,\s*/g, ',').split(/\s+/).map(t => t.split(',').slice(0, 2).map(r6));
   const out = [];
-  const line = (c, n) => { c = c.filter(ok); if (c.length > 1) out.push({ type: 'Feature', properties: { name: n }, geometry: { type: 'LineString', coordinates: c } }); };
+  const line = (c, n) => {
+    c = c.filter(ok);
+    // a logger track can hold 100,000 points; 5,000 draw the same line and still fit in the phone's small storage
+    if (c.length > 5000) { const k = Math.ceil(c.length / 5000), end = c[c.length - 1]; c = c.filter((p, i) => i % k === 0); c.push(end); }
+    if (c.length > 1) out.push({ type: 'Feature', properties: { name: n }, geometry: { type: 'LineString', coordinates: c } });
+  };
   const point = (c, n) => { if (c && ok(c)) out.push({ type: 'Feature', properties: { name: n }, geometry: { type: 'Point', coordinates: c } }); };
   for (const s of all(doc, 'trkseg')) line(all(s, 'trkpt').map(ll), name(s.parentNode));
   for (const r of all(doc, 'rte')) line(all(r, 'rtept').map(ll), name(r));
@@ -446,7 +455,7 @@ async function kmlFromKmz(buf) {
     const method = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true), nameLen = v.getUint16(p + 28, true);
     const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nameLen)), at = v.getUint32(p + 42, true);
     p += 46 + nameLen + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
-    if (!/\.kml$/i.test(name)) continue;
+    if (!/\.kml$/i.test(name) || /(^|\/)(__MACOSX\/|\._)/.test(name)) continue;       // skip the Mac's shadow copies
     const data = u8.subarray(at + 30 + v.getUint16(at + 26, true) + v.getUint16(at + 28, true)).subarray(0, size);
     if (method === 0) return new TextDecoder().decode(data);
     if (method !== 8) throw new Error('zip');
@@ -457,7 +466,7 @@ async function kmlFromKmz(buf) {
 const K_TRACKS = 'fsm.tracks';
 let tracks = load(K_TRACKS, []);
 if (!Array.isArray(tracks)) tracks = [];
-tracks = tracks.filter(t => t && Array.isArray(t.features));
+tracks = tracks.filter(t => t && Array.isArray(t.features) && t.features.every(f => f && f.properties && f.geometry && Array.isArray(f.geometry.coordinates)));
 function boundsOf(features) {
   const b = [180, 90, -180, -90];
   for (const f of features) for (const c of f.geometry.type === 'Point' ? [f.geometry.coordinates] : f.geometry.coordinates) {
@@ -482,23 +491,28 @@ function drawTracks() {
 $('btrk').onclick = () => $('file').click();
 $('file').onchange = async e => {
   const say = t => { pin?.remove(); $('infot').textContent = t; $('info').hidden = false; };
-  let added = [], bad = [];
+  let added = [], bad = [], far = [], kept = true;
   for (const file of e.target.files) {
     try {
       if (file.size > 30e6) throw new Error('big');
       const zip = new Uint8Array(await file.slice(0, 2).arrayBuffer()).join() === '80,75';   // starts with PK
       const features = parseTrack(zip ? await kmlFromKmz(await file.arrayBuffer()) : await file.text());
       if (!features.length) throw new Error('empty');
+      // nothing of it lies on this map: say so instead of jumping to an empty corner
+      if (!touches(boundsOf(features), [118.5, 20.8, 123.5, 26.5])) { far.push(file.name); continue; }
       added.push({ id: Date.now() + Math.random(), name: file.name.slice(0, 80), features });
     } catch { bad.push(file.name); }
   }
   e.target.value = '';                             // so the same file can be chosen again
   if (added.length) {
-    tracks = [...tracks, ...added]; save(K_TRACKS, tracks); drawTracks();
+    const again = new Set(added.map(t => t.name));  // a file imported again replaces its earlier copy
+    tracks = [...tracks.filter(t => !again.has(t.name)), ...added]; kept = save(K_TRACKS, tracks); drawTracks();
     map.fitBounds(boundsOf(added.flatMap(t => t.features)), { padding: 50, maxZoom: 15 });
   }
   const n = added.flatMap(t => t.features), lines = n.filter(f => f.geometry.type === 'LineString').length;
   say((added.length ? `已匯入 ${lines} 條路線、${n.length - lines} 個點。` : '')
+    + (kept ? '' : '手機儲存空間不足，這次匯入的軌跡在重新開啟後會消失。')
+    + (far.length ? `「${far.join('」「')}」不在臺灣範圍內。` : '')
     + (bad.length ? `讀不到「${bad.join('」「')}」。請確認是 GPX、KML 或 KMZ 檔。` : ''));
 };
 drawTracks();
