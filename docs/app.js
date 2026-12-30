@@ -1,0 +1,314 @@
+'use strict';
+const SLOPE = 'https://landslide.geologycloud.tw/jlwmts/jetlink/Slp20/GoogleMapsCompatible/';
+const GEO = SLOPE.replace('Slp20', 'gm50000');   // 1:50,000 geology
+const DEM = new URL('dem/', location.href).href;
+const CACHE = 'field-tiles-v1';
+// z15 is 4.4 m per pixel, finer than the 6 m source. z8-9 are a handful of tiles
+// that keep the wider surroundings visible when zoomed out without network.
+const SLOPE_Z = [8, 15];
+const DEM_Z = [8, 13];
+const MAX_TILES = 3500;        // per area, to stay light on the public server
+// Average tile size by zoom (bytes), measured in mountain terrain
+const AVG = { 8: 91e3, 9: 135e3, 10: 119e3, 11: 141e3, 12: 136e3, 13: 126e3, 14: 108e3, 15: 68e3 };
+const AVG_GEO = { 8: 66e3, 9: 80e3, 10: 60e3, 11: 37e3, 12: 32e3, 13: 26e3, 14: 17e3, 15: 10e3 };
+// This site shares its address with the owner's other GitHub Pages sites, so stored names carry a prefix
+const K_VIEW = 'fsm.view', K_AREAS = 'fsm.areas';
+// Block with no elevation in the source DEM (TWD97 E 250840-263460, N 2704700-2717420)
+const GAP = [[121.0083, 24.4488], [121.1328, 24.4488], [121.1329, 24.5636], [121.0083, 24.5637], [121.0083, 24.4488]];
+
+const $ = id => document.getElementById(id);
+let demIndex = { tiles: {}, minzoom: 6, maxzoom: 13 };
+
+/* ---------- tiles: saved copy first, then network ---------- */
+async function getTile(url, signal) {
+  // saved tiles are optional: some browsers refuse storage (private mode), the map must still load
+  const hit = await caches.open(CACHE).then(c => c.match(url)).catch(() => null);
+  if (hit) return hit.arrayBuffer();
+  const r = await fetch(url, { signal });
+  if (!r.ok) throw new Error('tile ' + r.status);
+  return r.arrayBuffer();
+}
+let seaTile;
+function flatTile() {          // sea level everywhere, terrarium encoding
+  seaTile ||= new Promise(done => {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const g = c.getContext('2d'); g.fillStyle = 'rgb(128,0,0)'; g.fillRect(0, 0, 256, 256);
+    c.toBlob(b => done(b.arrayBuffer()), 'image/png');
+  });
+  return seaTile.then(b => b.slice(0));
+}
+// Outside a saved area there is no detailed tile, so enlarge the nearest saved
+// coarser one. It keeps the surroundings visible in 3D when there is no network.
+async function fromCoarser(base, ext, key, minz, isDem) {
+  const [z, x, y] = key.split('/').map(Number), cache = await caches.open(CACHE);
+  for (let d = 1; z - d >= minz; d++) {
+    const n = 2 ** d, hit = await cache.match(`${base}${z - d}/${Math.floor(x / n)}/${Math.floor(y / n)}${ext}`);
+    if (!hit) continue;
+    const img = await createImageBitmap(await hit.blob(), { colorSpaceConversion: 'none' });
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const g = c.getContext('2d', { willReadFrequently: isDem }), s = 256 / n, ox = x % n * s, oy = y % n * s;
+    if (isDem) {               // heights are packed in RGB, so interpolate the decoded values
+      g.drawImage(img, 0, 0);
+      const p = g.getImageData(0, 0, 256, 256).data, out = g.createImageData(256, 256), lim = v => Math.max(0, Math.min(255, v));
+      const h = (i, j) => { const k = (lim(j) * 256 + lim(i)) * 4; return p[k] * 256 + p[k + 1] + p[k + 2] / 256; };
+      for (let j = 0, k = 0; j < 256; j++) for (let i = 0; i < 256; i++, k += 4) {
+        const u = ox + (i + .5) / n - .5, v = oy + (j + .5) / n - .5, a = Math.floor(u), b = Math.floor(v), fu = u - a, fv = v - b;
+        const e = (h(a, b) * (1 - fu) + h(a + 1, b) * fu) * (1 - fv) + (h(a, b + 1) * (1 - fu) + h(a + 1, b + 1) * fu) * fv;
+        out.data[k] = e >> 8; out.data[k + 1] = e & 255; out.data[k + 2] = (e % 1) * 256; out.data[k + 3] = 255;
+      }
+      g.putImageData(out, 0, 0);
+    } else g.drawImage(img, ox, oy, s, s, 0, 0, 256, 256);
+    return new Promise(r => c.toBlob(b => r(b.arrayBuffer()), 'image/png'));
+  }
+  return null;
+}
+async function tileOrCoarser(base, ext, key, minz, isDem, signal) {
+  try { return await getTile(base + key + ext, signal); }
+  catch (e) {
+    const alt = signal.aborted ? null : await fromCoarser(base, ext, key, minz, isDem);
+    if (alt) return alt;
+    throw e;
+  }
+}
+maplibregl.addProtocol('slope', async (p, ac) =>
+  ({ data: await tileOrCoarser(SLOPE, '.png', p.url.slice(8), SLOPE_Z[0], false, ac.signal) }));
+maplibregl.addProtocol('geo', async (p, ac) =>
+  ({ data: await tileOrCoarser(GEO, '.png', p.url.slice(6), SLOPE_Z[0], false, ac.signal) }));
+maplibregl.addProtocol('dem', async (p, ac) => {
+  const k = p.url.slice(6);
+  await ready;
+  return { data: demIndex.tiles[k] ? await tileOrCoarser(DEM, '.webp', k, DEM_Z[0], true, ac.signal) : await flatTile() };
+});
+/* ---------- coordinates ---------- */
+function twd97(lon, lat) {
+  const a = 6378137, f = 1 / 298.257222101, k0 = 0.9999, e2 = f * (2 - f), ep2 = e2 / (1 - e2), R = Math.PI / 180;
+  const p = lat * R, l = (lon - 121) * R, s = Math.sin(p), c = Math.cos(p), t = Math.tan(p) ** 2;
+  const n = a / Math.sqrt(1 - e2 * s * s), cc = ep2 * c * c, A = l * c;
+  const m = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * p
+    - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * p)
+    + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * p) - 35 * e2 ** 3 / 3072 * Math.sin(6 * p));
+  return [250000 + k0 * n * (A + (1 - t + cc) * A ** 3 / 6),
+    k0 * (m + n * Math.tan(p) * (A * A / 2 + (5 - t + 9 * cc + 4 * cc * cc) * A ** 4 / 24))];
+}
+const tx = (lon, z) => (lon + 180) / 360 * 2 ** z;
+const ty = (lat, z) => (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z;
+
+async function elevation(lon, lat) {
+  const z = 13, x = tx(lon, z), y = ty(lat, z), k = `${z}/${Math.floor(x)}/${Math.floor(y)}`;
+  if (inGap(lon, lat) || !demIndex.tiles[k]) return null;
+  const img = await createImageBitmap(new Blob([await getTile(DEM + k + '.webp')]), { colorSpaceConversion: 'none' });
+  const c = document.createElement('canvas'); c.width = c.height = 1;
+  const g = c.getContext('2d');
+  g.drawImage(img, -Math.floor(x % 1 * 256), -Math.floor(y % 1 * 256));
+  const d = g.getImageData(0, 0, 1, 1).data;
+  return d[0] * 256 + d[1] + d[2] / 256 - 32768;
+}
+const inGap = (lon, lat) => lon > GAP[0][0] && lon < GAP[1][0] && lat > GAP[0][1] && lat < GAP[2][1];
+
+/* ---------- map ---------- */
+const start = JSON.parse(localStorage.getItem(K_VIEW) || 'null') || { c: [121.0, 23.7], z: 7.5 };
+const map = new maplibregl.Map({
+  container: 'map', center: start.c, zoom: start.z, minZoom: 6, maxZoom: 18, maxPitch: 80,
+  maxBounds: [[118.5, 20.8], [123.5, 26.5]], attributionControl: false, fadeDuration: 0,
+  style: {
+    version: 8,
+    sources: {
+      slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1],
+        bounds: [119.86, 21.81, 122.06, 25.44], attribution: '坡度圖、地質圖：地礦中心山崩雲｜地形：內政部 20m DEM' },
+      geo: { type: 'raster', tiles: ['geo://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1], bounds: [119.86, 21.81, 122.06, 25.44] },
+      dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 13, encoding: 'terrarium' },
+      gap: { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [GAP] } } },
+      saved: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
+    },
+    layers: [
+      { id: 'bg', type: 'background', paint: { 'background-color': '#dfe6e2' } },
+      { id: 'slope', type: 'raster', source: 'slope' },
+      { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5 } },
+      { id: 'saved', type: 'line', source: 'saved', paint: { 'line-color': '#d9480f', 'line-width': 3 } }
+    ]
+  }
+});
+map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+map.addControl(new maplibregl.GeolocateControl({
+  positionOptions: { enableHighAccuracy: true, timeout: 20000 }, trackUserLocation: true, showUserHeading: true
+}), 'top-right');
+map.addControl(new maplibregl.ScaleControl({ maxWidth: 110 }), 'bottom-left');
+map.on('moveend', () => {
+  const c = map.getCenter();
+  localStorage.setItem(K_VIEW, JSON.stringify({ c: [c.lng, c.lat], z: map.getZoom() }));
+  if (!$('sheet').hidden) showEstimate();
+});
+
+let is3d = false;
+function set3d(on) {
+  is3d = on;
+  $('b2d').setAttribute('aria-pressed', !on); $('b3d').setAttribute('aria-pressed', on);
+  $('exag').hidden = !on;
+  if (on) {
+    map.setTerrain({ source: 'dem', exaggeration: +$('ex').value });
+    if (!map.getLayer('gap')) map.addLayer({ id: 'gap', type: 'line', source: 'gap',
+      paint: { 'line-color': '#c2255c', 'line-width': 3, 'line-dasharray': [2, 2] } });
+    map.setSky({ 'sky-color': '#7fb0d0', 'horizon-color': '#dfe6e2', 'fog-color': '#dfe6e2', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.5, 'fog-ground-blend': 0.9 });
+    // tilt only after the heights are in, or the camera ends up against the mountainside
+    const zoom = Math.min(Math.max(map.getZoom(), 11), 12.5);
+    Promise.race([new Promise(r => map.once('idle', r)), new Promise(r => setTimeout(r, 4000))])
+      .then(() => { if (is3d) map.easeTo({ pitch: 65, zoom, duration: 800 }); });
+  } else {
+    if (map.getLayer('gap')) map.removeLayer('gap');
+    map.once('moveend', () => { if (!is3d) map.setTerrain(null); });
+    map.easeTo({ pitch: 0, bearing: 0, duration: 500 });
+  }
+}
+$('b2d').onclick = () => is3d && set3d(false);
+$('b3d').onclick = () => !is3d && set3d(true);
+$('ex').oninput = e => { $('exv').value = e.target.value + '×'; if (is3d) map.setTerrain({ source: 'dem', exaggeration: +e.target.value }); };
+
+let geoOn = false;
+function setGeo(on) {
+  geoOn = on;
+  $('bgeo').setAttribute('aria-pressed', on); $('geop').hidden = !on;
+  map.setLayoutProperty('geo', 'visibility', on ? 'visible' : 'none');
+}
+$('bgeo').onclick = () => setGeo(!geoOn);
+$('go2').oninput = e => { $('gov').value = e.target.value + '%'; map.setPaintProperty('geo', 'raster-opacity', 1 - e.target.value / 100); };
+
+let pin;
+map.on('click', async e => {
+  const { lng, lat } = e.lngLat, [E, N] = twd97(lng, lat);
+  pin ||= new maplibregl.Marker({ color: '#d9480f' });
+  pin.setLngLat(e.lngLat).addTo(map);
+  const draw = h => { $('infot').innerHTML = `<b>${h}</b><br>TWD97　${E.toFixed(0)}, ${N.toFixed(0)}<br>經緯度　${lat.toFixed(5)}, ${lng.toFixed(5)}`; };
+  draw('讀取高程…'); $('info').hidden = false;
+  try {
+    const h = await elevation(lng, lat);
+    draw(h === null ? '此處沒有 DEM 高程' : `高程約 ${h.toFixed(0)} 公尺`);
+  } catch { draw('高程未下載'); }
+});
+$('infox').onclick = () => { $('info').hidden = true; pin?.remove(); };
+
+/* ---------- offline areas ---------- */
+const areas = () => JSON.parse(localStorage.getItem(K_AREAS) || '[]');
+function tilesFor(b) {
+  const out = [];
+  const each = ([z0, z1], fn) => {
+    for (let z = z0; z <= z1; z++)
+      for (let x = Math.floor(tx(b[0], z)); x <= Math.floor(tx(b[2], z)); x++)
+        for (let y = Math.floor(ty(b[3], z)); y <= Math.floor(ty(b[1], z)); y++) fn(z, x, y);
+  };
+  each(SLOPE_Z, (z, x, y) => out.push({ url: `${SLOPE}${z}/${x}/${y}.png`, size: AVG[z] }));
+  each(SLOPE_Z, (z, x, y) => out.push({ url: `${GEO}${z}/${x}/${y}.png`, size: AVG_GEO[z] }));
+  each(DEM_Z, (z, x, y) => { const s = demIndex.tiles[`${z}/${x}/${y}`]; if (s) out.push({ url: `${DEM}${z}/${x}/${y}.webp`, size: s }); });
+  return out;
+}
+function viewBox() {
+  const b = map.getBounds();
+  return [Math.max(b.getWest(), 119.86), Math.max(b.getSouth(), 21.81), Math.min(b.getEast(), 122.06), Math.min(b.getNorth(), 25.44)];
+}
+const mb = n => n < 1e6 ? '不到 1 MB' : Math.round(n / 1e6) + ' MB';
+function km(b) {
+  const h = (b[3] - b[1]) * 110.8, w = (b[2] - b[0]) * 111.32 * Math.cos((b[1] + b[3]) / 2 * Math.PI / 180);
+  return `${w.toFixed(1)} × ${h.toFixed(1)} 公里`;
+}
+let job = null;
+function showEstimate() {
+  if (job) return;
+  const b = viewBox(), ok = b[2] > b[0] && b[3] > b[1];
+  // the count is checked before listing tiles, so a whole-island view stays quick
+  const n = ok ? (tx(b[2], 15) - tx(b[0], 15) + 1) * (ty(b[1], 15) - ty(b[3], 15) + 1) : 0;
+  const t = ok && n < MAX_TILES * 2 ? tilesFor(b) : null;
+  const fits = t && t.length <= MAX_TILES;
+  $('go').disabled = !fits || !navigator.onLine || map.getPitch() > 5;
+  $('est').textContent = map.getPitch() > 5 ? '請先切回 2D，再選要下載的範圍。'
+    : !ok ? '畫面中沒有坡度圖。'
+    : !fits ? `目前畫面 ${km(b)}，範圍太大。請放大地圖再下載。`
+    : `下載目前畫面：${km(b)}，約 ${mb(t.reduce((s, q) => s + q.size, 0))}` + (navigator.onLine ? '' : '（需要網路）');
+}
+async function download() {
+  const box = viewBox(), list = tilesFor(box), cache = await caches.open(CACHE);
+  const name = $('name').value.trim() || `範圍 ${areas().length + 1}`;
+  const ac = new AbortController(); job = ac;
+  let done = 0, bytes = 0, failed = 0, full = false, i = 0;
+  $('go').disabled = true; $('prog').hidden = false; $('msg').textContent = '';
+  navigator.storage?.persist?.();
+  const worker = async () => {
+    while (i < list.length && !ac.signal.aborted) {
+      const { url } = list[i++];
+      let ok = false;
+      for (let a = 0; a < 3 && !ok && !ac.signal.aborted; a++) {
+        try {
+          const old = await cache.match(url);
+          if (old) bytes += (await old.arrayBuffer()).byteLength;
+          else {
+            const r = await fetch(url, { signal: ac.signal });
+            if (!r.ok) throw new Error(r.status);
+            const buf = await r.arrayBuffer();
+            await cache.put(url, new Response(buf, { headers: { 'content-type': r.headers.get('content-type') || 'image/png' } }));
+            bytes += buf.byteLength;
+          }
+          ok = true;
+        } catch (e) {
+          if (e.name === 'QuotaExceededError') { full = true; ac.abort(); }
+          else await new Promise(s => setTimeout(s, 600 * (a + 1)));
+        }
+      }
+      if (!ok) failed++;
+      done++;
+      $('bar').value = done / list.length;
+      $('progt').textContent = `${done} / ${list.length}　${mb(bytes)}`;
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  job = null; $('prog').hidden = true;
+  if (ac.signal.aborted) {
+    await prune(list.map(t => t.url));
+    $('msg').textContent = full ? '手機空間不足，這次下載沒有保存。' : '已取消，沒有保存。';
+  } else {
+    localStorage.setItem(K_AREAS, JSON.stringify([...areas(), { id: Date.now(), name, box, bytes, failed }]));
+    $('name').value = '';
+    $('msg').textContent = failed ? `「${name}」有 ${failed} 張圖沒下載成功，請再下載一次。` : `「${name}」已可離線使用。`;
+  }
+  drawAreas(); showEstimate();
+}
+// delete the given tiles unless a saved area still uses them
+async function prune(urls) {
+  const keep = new Set(areas().flatMap(a => tilesFor(a.box).map(t => t.url))), cache = await caches.open(CACHE);
+  for (const u of urls) if (!keep.has(u)) await cache.delete(u);
+}
+async function drawAreas() {
+  const all = areas();
+  $('list').replaceChildren(...all.map(a => {
+    const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
+    d.textContent = a.name; s.textContent = `${km(a.box)}，${mb(a.bytes)}` + (a.failed ? `，缺 ${a.failed} 張` : ''); d.append(s);
+    const see = Object.assign(document.createElement('button'), { textContent: '前往', className: 'quiet' });
+    see.onclick = () => { $('sheet').hidden = true; map.fitBounds(a.box, { padding: 10 }); };
+    const del = Object.assign(document.createElement('button'), { textContent: '刪除', className: 'quiet' });
+    del.onclick = async () => {
+      if (!confirm(`刪除「${a.name}」的離線地圖？`)) return;
+      localStorage.setItem(K_AREAS, JSON.stringify(areas().filter(q => q.id !== a.id)));
+      drawAreas(); await prune(tilesFor(a.box).map(t => t.url));
+    };
+    li.append(d, see, del); return li;
+  }));
+  if (!all.length) $('list').innerHTML = '<li>還沒有下載任何範圍。</li>';
+  const show = () => map.getSource('saved').setData({ type: 'FeatureCollection', features: all.map(({ box: b }) => ({ type: 'Feature', properties: {},
+    geometry: { type: 'LineString', coordinates: [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]] } })) });
+  map.getSource('saved') ? show() : map.once('load', show);
+  const e = await navigator.storage?.estimate?.();
+  $('use').textContent = e?.quota ? `這支手機還可存放約 ${((e.quota - e.usage) / 1e9).toFixed(1)} GB。` : '';
+}
+$('bdl').onclick = () => { $('info').hidden = true; $('sheet').hidden = false; $('msg').textContent = ''; showEstimate(); drawAreas(); };
+$('sheetx').onclick = () => { $('sheet').hidden = true; };
+$('go').onclick = download;
+$('stop').onclick = () => job?.abort();
+
+/* ---------- start ---------- */
+const net = () => { $('net').textContent = navigator.onLine ? '' : '離線'; if (!$('sheet').hidden) showEstimate(); };
+addEventListener('online', net); addEventListener('offline', net); net();
+const warn = t => { $('warn').textContent = t; $('warn').hidden = false; };
+// Without the tile list every elevation tile would be flat, so say so instead
+const ready = fetch('dem/index.json').then(r => r.json()).then(j => { demIndex = j; }).catch(() => warn(location.protocol === 'file:'
+  ? '直接點兩下開啟網頁檔時，3D 高度和離線功能無法使用。請改用資料夾裡的「在電腦上開啟.bat」。'
+  : '地形資料讀取失敗，3D 會是平的。請連上網路後重新整理。'));
+Promise.all([ready, new Promise(r => map.once('load', r))]).then(drawAreas);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

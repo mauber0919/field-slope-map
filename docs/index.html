@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>野外坡度圖</title>
+<meta name="theme-color" content="#14342b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.0/dist/maplibre-gl.css" crossorigin="anonymous">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map"></div>
+
+<div id="left">
+<div id="top">
+  <div class="seg" role="group" aria-label="顯示方式">
+    <button id="b2d" aria-pressed="true">2D</button>
+    <button id="b3d" aria-pressed="false">3D</button>
+  </div>
+  <div class="seg"><button id="bgeo" aria-pressed="false">地質</button></div>
+  <span id="net" role="status"></span>
+</div>
+
+<div id="exag" class="panel" hidden>
+  <label for="ex">高度誇張 <output id="exv">1×</output></label>
+  <input id="ex" type="range" min="1" max="3" step="0.5" value="1">
+</div>
+
+<div id="geop" class="panel" hidden>
+  <label for="go2">地質圖透明度 <output id="gov">50%</output></label>
+  <input id="go2" type="range" min="0" max="90" step="10" value="50">
+</div>
+</div>
+
+<div id="warn" role="alert" hidden></div>
+
+<div id="info" hidden>
+  <button class="x" id="infox" aria-label="關閉">×</button>
+  <div id="infot"></div>
+</div>
+
+<div id="bottom">
+  <div class="legend"><span>緩</span><i></i><span>陡</span></div>
+  <button id="bdl">離線地圖</button>
+</div>
+
+<section id="sheet" hidden aria-label="離線地圖">
+  <header><h2>離線地圖</h2><button class="x" id="sheetx" aria-label="關閉">×</button></header>
+  <p id="est"></p>
+  <div class="row">
+    <input id="name" maxlength="30" placeholder="範圍名稱，例如：石公溪" aria-label="範圍名稱">
+    <button id="go">下載</button>
+  </div>
+  <div id="prog" hidden>
+    <progress id="bar" max="1" value="0"></progress>
+    <div class="row"><span id="progt"></span><button id="stop" class="quiet">取消</button></div>
+  </div>
+  <p id="msg" role="status"></p>
+  <h3>已下載</h3>
+  <ul id="list"></ul>
+  <p id="use" class="small"></p>
+  <p class="small">iPhone 請先用 Safari 的「分享 → 加入主畫面」，再從主畫面開啟並下載。Safari 和主畫面的下載內容不共用。</p>
+  <p class="small">坡度圖（6 公尺解析度）與五萬分之一地質圖：經濟部地質調查及礦業管理中心「山崩雲」。地形：內政部 20 公尺 DEM。僅供參考，實際位置與坡度以現地為準。</p>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.0/dist/maplibre-gl.js" crossorigin="anonymous"></script>
+<script src="app.js"></script>
+</body>
+</html>
