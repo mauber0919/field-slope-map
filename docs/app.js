@@ -161,10 +161,9 @@ let is3d = false;
 function set3d(on) {
   is3d = on;
   $('b2d').setAttribute('aria-pressed', !on); $('b3d').setAttribute('aria-pressed', on);
-  $('exag').hidden = !on;
   if (on) {
     map.setMaxPitch(80);
-    map.setTerrain({ source: 'dem', exaggeration: +$('ex').value });
+    map.setTerrain({ source: 'dem', exaggeration: 1 });
     if (!map.getLayer('gap')) map.addLayer({ id: 'gap', type: 'line', source: 'gap',
       paint: { 'line-color': '#c2255c', 'line-width': 3, 'line-dasharray': [2, 2] } });
     map.setSky({ 'sky-color': '#7fb0d0', 'horizon-color': '#dfe6e2', 'fog-color': '#dfe6e2', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.5, 'fog-ground-blend': 0.9 });
@@ -179,16 +178,14 @@ function set3d(on) {
 }
 $('b2d').onclick = () => is3d && set3d(false);
 $('b3d').onclick = () => !is3d && set3d(true);
-$('ex').oninput = e => { $('exv').value = e.target.value + '×'; if (is3d) map.setTerrain({ source: 'dem', exaggeration: +e.target.value }); };
 
 let geoOn = false;
 function setGeo(on) {
   geoOn = on;
-  $('bgeo').setAttribute('aria-pressed', on); $('geop').hidden = !on;
+  $('bgeo').setAttribute('aria-pressed', on);
   map.setLayoutProperty('geo', 'visibility', on ? 'visible' : 'none');
 }
 $('bgeo').onclick = () => setGeo(!geoOn);
-$('go2').oninput = e => { $('gov').value = e.target.value + '%'; map.setPaintProperty('geo', 'raster-opacity', 1 - e.target.value / 100); };
 
 let pin, tapNo = 0;
 map.on('click', async e => {
