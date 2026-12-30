@@ -364,8 +364,6 @@ async function drawAreas() {
   const show = () => map.getSource('saved').setData({ type: 'FeatureCollection', features: all.map(({ box: b }) => ({ type: 'Feature', properties: {},
     geometry: { type: 'LineString', coordinates: [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]] } })) });
   map.getSource('saved') ? show() : map.once('load', show);
-  const e = await navigator.storage?.estimate?.();
-  $('use').textContent = e?.quota ? `這支手機還可存放約 ${((e.quota - e.usage) / 1e9).toFixed(1)} GB。` : '';
 }
 // The sheet is a step in the browser history, so the phone's back button closes it instead of leaving the app
 function closeSheet() { $('sheet').hidden = true; if (history.state?.sheet) history.back(); }
