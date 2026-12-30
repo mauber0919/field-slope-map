@@ -405,6 +405,25 @@ function parseTrack(text) {
   }
   return out;
 }
+// A KMZ is a zip file holding a KML: find the first .kml in it and unpack that one
+async function kmlFromKmz(buf) {
+  const v = new DataView(buf), u8 = new Uint8Array(buf);
+  let e = buf.byteLength - 22;
+  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;       // end-of-archive record
+  if (e < 0) throw new Error('zip');
+  for (let p = v.getUint32(e + 16, true), n = v.getUint16(e + 10, true); n-- > 0;) {
+    if (v.getUint32(p, true) !== 0x02014b50) throw new Error('zip');
+    const method = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true), nameLen = v.getUint16(p + 28, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nameLen)), at = v.getUint32(p + 42, true);
+    p += 46 + nameLen + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+    if (!/\.kml$/i.test(name)) continue;
+    const data = u8.subarray(at + 30 + v.getUint16(at + 26, true) + v.getUint16(at + 28, true)).subarray(0, size);
+    if (method === 0) return new TextDecoder().decode(data);
+    if (method !== 8) throw new Error('zip');
+    return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  }
+  throw new Error('empty');
+}
 const K_TRACKS = 'fsm.tracks';
 let tracks = load(K_TRACKS, []);
 if (!Array.isArray(tracks)) tracks = [];
@@ -437,7 +456,8 @@ $('file').onchange = async e => {
   for (const file of e.target.files) {
     try {
       if (file.size > 30e6) throw new Error('big');
-      const features = parseTrack(await file.text());
+      const zip = new Uint8Array(await file.slice(0, 2).arrayBuffer()).join() === '80,75';   // starts with PK
+      const features = parseTrack(zip ? await kmlFromKmz(await file.arrayBuffer()) : await file.text());
       if (!features.length) throw new Error('empty');
       added.push({ id: Date.now() + Math.random(), name: file.name.slice(0, 80), features });
     } catch { bad.push(file.name); }
@@ -449,7 +469,7 @@ $('file').onchange = async e => {
   }
   const n = added.flatMap(t => t.features), lines = n.filter(f => f.geometry.type === 'LineString').length;
   say((added.length ? `已匯入 ${lines} 條路線、${n.length - lines} 個點。` : '')
-    + (bad.length ? `讀不到「${bad.join('」「')}」。請確認是 GPX 或 KML 檔；KMZ 請先解壓縮成 KML。` : ''));
+    + (bad.length ? `讀不到「${bad.join('」「')}」。請確認是 GPX、KML 或 KMZ 檔。` : ''));
 };
 drawTracks();
 
