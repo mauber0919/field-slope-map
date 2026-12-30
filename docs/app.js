@@ -144,7 +144,8 @@ const map = new maplibregl.Map({
       label: { type: 'raster', tiles: [NLSC('EMAP2')], tileSize: 256, maxzoom: 19 },
       dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 13, encoding: 'terrarium' },
       gap: { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [GAP] } } },
-      saved: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
+      saved: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+      track: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#dfe6e2' } },
@@ -153,7 +154,14 @@ const map = new maplibregl.Map({
       { id: 'emap', type: 'raster', source: 'emap', layout: { visibility: 'none' } },
       { id: 'photo', type: 'raster', source: 'photo', layout: { visibility: 'none' } },
       { id: 'label', type: 'raster', source: 'label', layout: { visibility: 'none' } },
-      { id: 'saved', type: 'line', source: 'saved', paint: { 'line-color': '#d9480f', 'line-width': 3 } }
+      { id: 'saved', type: 'line', source: 'saved', paint: { 'line-color': '#d9480f', 'line-width': 3 } },
+      // imported tracks: in 3D MapLibre lays these on the terrain surface by itself
+      { id: 'track-edge', type: 'line', source: 'track', filter: ['==', ['geometry-type'], 'LineString'],
+        layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#fff', 'line-width': 7 } },
+      { id: 'track', type: 'line', source: 'track', filter: ['==', ['geometry-type'], 'LineString'],
+        layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#1864ab', 'line-width': 4 } },
+      { id: 'track-pt', type: 'circle', source: 'track', filter: ['==', ['geometry-type'], 'Point'],
+        paint: { 'circle-radius': 7, 'circle-color': '#1864ab', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } }
     ]
   }
 });
@@ -204,8 +212,11 @@ map.on('click', async e => {
   const my = ++tapNo, { lng, lat } = e.lngLat, [E, N] = twd97(lng, lat);
   pin ||= new maplibregl.Marker({ color: '#d9480f' });
   pin.setLngLat(e.lngLat).addTo(map);
+  // a tap on or near an imported point or line also shows its name
+  const near = e.point ? map.queryRenderedFeatures([[e.point.x - 14, e.point.y - 14], [e.point.x + 14, e.point.y + 14]], { layers: ['track-pt', 'track'] }) : [];
+  const label = near.map(q => q.properties.name).find(Boolean), tag = label ? esc(label) + '<br>' : '';
   // a slow answer for an earlier tap must not overwrite the newer one
-  const draw = h => { if (my === tapNo) $('infot').innerHTML = `<b>${h}</b><br>TWD97　${E.toFixed(0)}, ${N.toFixed(0)}<br>經緯度　${lat.toFixed(5)}, ${lng.toFixed(5)}`; };
+  const draw = h => { if (my === tapNo) $('infot').innerHTML = `${tag}<b>${h}</b><br>TWD97　${E.toFixed(0)}, ${N.toFixed(0)}<br>經緯度　${lat.toFixed(5)}, ${lng.toFixed(5)}`; };
   draw('讀取高程…'); $('info').hidden = false;
   try {
     const h = await elevation(lng, lat);
@@ -367,6 +378,79 @@ $('bdl').onclick = () => {
 $('sheetx').onclick = closeSheet;
 $('go').onclick = () => download();
 $('stop').onclick = () => job?.abort();
+
+/* ---------- imported tracks (GPX, KML) ---------- */
+const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+function parseTrack(text) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.querySelector('parsererror')) throw new Error('xml');
+  const all = (el, n) => [...el.getElementsByTagNameNS('*', n)];
+  const name = el => { const c = [...el.children].find(q => q.localName === 'name'); return c ? c.textContent.trim().slice(0, 80) : ''; };
+  const ok = p => p.length === 2 && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90;      // also false for NaN
+  const r6 = v => Math.round(parseFloat(v) * 1e6) / 1e6;
+  const ll = el => [r6(el.getAttribute('lon')), r6(el.getAttribute('lat'))];
+  const pairs = s => s.trim().split(/\s+/).map(t => t.split(',').slice(0, 2).map(r6));       // KML: lon,lat,height
+  const out = [];
+  const line = (c, n) => { c = c.filter(ok); if (c.length > 1) out.push({ type: 'Feature', properties: { name: n }, geometry: { type: 'LineString', coordinates: c } }); };
+  const point = (c, n) => { if (c && ok(c)) out.push({ type: 'Feature', properties: { name: n }, geometry: { type: 'Point', coordinates: c } }); };
+  for (const s of all(doc, 'trkseg')) line(all(s, 'trkpt').map(ll), name(s.parentNode));
+  for (const r of all(doc, 'rte')) line(all(r, 'rtept').map(ll), name(r));
+  for (const w of all(doc, 'wpt')) point(ll(w), name(w));
+  for (const p of all(doc, 'Placemark')) {
+    const n = name(p);
+    for (const g of [...all(p, 'LineString'), ...all(p, 'LinearRing')]) for (const c of all(g, 'coordinates')) line(pairs(c.textContent), n);
+    for (const g of all(p, 'Point')) for (const c of all(g, 'coordinates')) point(pairs(c.textContent)[0], n);
+    for (const t of all(p, 'Track')) line(all(t, 'coord').map(c => c.textContent.trim().split(/\s+/).slice(0, 2).map(r6)), n);
+  }
+  return out;
+}
+const K_TRACKS = 'fsm.tracks';
+let tracks = load(K_TRACKS, []);
+if (!Array.isArray(tracks)) tracks = [];
+tracks = tracks.filter(t => t && Array.isArray(t.features));
+function boundsOf(features) {
+  const b = [180, 90, -180, -90];
+  for (const f of features) for (const c of f.geometry.type === 'Point' ? [f.geometry.coordinates] : f.geometry.coordinates) {
+    b[0] = Math.min(b[0], c[0]); b[1] = Math.min(b[1], c[1]); b[2] = Math.max(b[2], c[0]); b[3] = Math.max(b[3], c[1]);
+  }
+  return b;
+}
+function drawTracks() {
+  const show = () => map.getSource('track').setData({ type: 'FeatureCollection', features: tracks.flatMap(t => t.features) });
+  map.getSource('track') ? show() : map.once('load', show);
+  $('tlist').replaceChildren(...tracks.map(t => {
+    const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
+    const btn = (text, fn) => { const b = Object.assign(document.createElement('button'), { textContent: text, className: 'quiet' }); b.onclick = fn; return b; };
+    const lines = t.features.filter(f => f.geometry.type === 'LineString').length;
+    d.textContent = t.name; s.textContent = `${lines} 條路線，${t.features.length - lines} 個點`; d.append(s);
+    li.append(d, btn('前往', () => { closeSheet(); map.fitBounds(boundsOf(t.features), { padding: 50, maxZoom: 15 }); }),
+      btn('刪除', () => { if (confirm(`移除「${t.name}」？`)) { tracks = tracks.filter(q => q.id !== t.id); save(K_TRACKS, tracks); drawTracks(); } }));
+    return li;
+  }));
+  if (!tracks.length) $('tlist').innerHTML = '<li>還沒有匯入軌跡。</li>';
+}
+$('btrk').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const say = t => { pin?.remove(); $('infot').textContent = t; $('info').hidden = false; };
+  let added = [], bad = [];
+  for (const file of e.target.files) {
+    try {
+      if (file.size > 30e6) throw new Error('big');
+      const features = parseTrack(await file.text());
+      if (!features.length) throw new Error('empty');
+      added.push({ id: Date.now() + Math.random(), name: file.name.slice(0, 80), features });
+    } catch { bad.push(file.name); }
+  }
+  e.target.value = '';                             // so the same file can be chosen again
+  if (added.length) {
+    tracks = [...tracks, ...added]; save(K_TRACKS, tracks); drawTracks();
+    map.fitBounds(boundsOf(added.flatMap(t => t.features)), { padding: 50, maxZoom: 15 });
+  }
+  const n = added.flatMap(t => t.features), lines = n.filter(f => f.geometry.type === 'LineString').length;
+  say((added.length ? `已匯入 ${lines} 條路線、${n.length - lines} 個點。` : '')
+    + (bad.length ? `讀不到「${bad.join('」「')}」。請確認是 GPX 或 KML 檔；KMZ 請先解壓縮成 KML。` : ''));
+};
+drawTracks();
 
 /* ---------- start ---------- */
 const net = () => { $('net').textContent = navigator.onLine ? '' : '離線'; if (!$('sheet').hidden) showEstimate(); };
