@@ -148,7 +148,7 @@ const map = new maplibregl.Map({
   }
 });
 map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
-map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+map.addControl(new maplibregl.NavigationControl({ showZoom: false, visualizePitch: true }), 'top-right');
 map.addControl(new maplibregl.GeolocateControl({
   positionOptions: { enableHighAccuracy: true, timeout: 20000 }, trackUserLocation: true, showUserHeading: true
 }), 'top-right');
