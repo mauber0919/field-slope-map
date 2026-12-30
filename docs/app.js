@@ -234,10 +234,19 @@ $('infox').onclick = () => { $('info').hidden = true; pin?.remove(); };
 /* ---------- offline areas ---------- */
 function areas() {
   const a = load(K_AREAS, []);
-  return Array.isArray(a) ? a.filter(q => q && Array.isArray(q.box) && q.box.length === 4 && q.box.every(Number.isFinite) && q.box[2] > q.box[0] && q.box[3] > q.box[1]) : [];
+  return Array.isArray(a) ? a.filter(q => q && okBox(q.box)) : [];
 }
 // full = with the general map and orthophoto too; areas saved before those were added do not have them
-const tilesOf = a => tilesFor(a.box, a.v === 2);
+// An area is one or more saved views (boxes) that touch each other; a.box is the frame around them all
+const okBox = b => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) && b[2] > b[0] && b[3] > b[1];
+const boxesOf = a => Array.isArray(a.boxes) && a.boxes.length && a.boxes.every(okBox) ? a.boxes : [a.box];
+const touches = (a, b) => a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+const covers = (a, b) => a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3];
+const frame = bs => [Math.min(...bs.map(b => b[0])), Math.min(...bs.map(b => b[1])), Math.max(...bs.map(b => b[2])), Math.max(...bs.map(b => b[3]))];
+function tilesOf(a, full = a.v === 2) {
+  const seen = new Set();
+  return boxesOf(a).flatMap(b => tilesFor(b, full)).filter(t => !seen.has(t.url) && seen.add(t.url));
+}
 function tilesFor(b, full = true) {
   const out = [];
   const each = ([z0, z1], fn) => {
@@ -288,8 +297,11 @@ async function fetchBuf(url, signal) {
 async function download(fix) {
   if (job) return;
   const ac = new AbortController(); job = ac;      // set before any wait, so a double tap cannot start two
-  const box = fix ? fix.box : viewBox(), list = tilesFor(box);
-  let name = fix ? fix.name : $('name').value.trim();
+  // A new view joins every saved area it touches into one; views it covers completely are dropped
+  const view = fix ? null : viewBox(), joined = fix ? [fix] : areas().filter(a => boxesOf(a).some(b => touches(b, view)));
+  const boxes = fix ? boxesOf(fix) : [...joined.flatMap(boxesOf).filter(b => !covers(view, b)), view];
+  const box = frame(boxes), list = tilesOf({ box, boxes }, true);
+  let name = fix ? fix.name : $('name').value.trim() || joined[0]?.name;
   if (!name) { const used = new Set(areas().map(a => a.name)); let n = 1; while (used.has(`範圍 ${n}`)) n++; name = `範圍 ${n}`; }
   const cache = await store().catch(() => null);
   if (!cache) { job = null; $('msg').textContent = '這個瀏覽器不允許儲存檔案，無法下載離線地圖。'; return; }
@@ -331,8 +343,9 @@ async function download(fix) {
     if (!fix) await prune(list.map(t => t.url));
     $('msg').textContent = full ? '手機空間不足，這次下載沒有保存。' : fix ? '已取消。' : '已取消，沒有保存。';
   } else {
-    const entry = { id: fix ? fix.id : Date.now(), name, box, bytes, failed, v: 2, at: Date.now() };
-    save(K_AREAS, fix ? areas().map(a => a.id === fix.id ? entry : a) : [...areas(), entry]);
+    const entry = { id: joined[0]?.id ?? Date.now(), name, box, boxes, bytes, failed, v: 2, at: Date.now() };
+    const gone = new Set(joined.map(a => a.id));
+    save(K_AREAS, [...areas().filter(a => !gone.has(a.id)), entry]);
     if (!fix) $('name').value = '';
     $('msg').textContent = lost ? `連線中斷或訊號太弱，「${name}」還缺 ${failed} 張圖。有網路時請按「補齊」。`
       : failed ? `「${name}」有 ${failed} 張圖沒下載成功，請按「補齊」。` : `「${name}」已可離線使用。`;
@@ -357,7 +370,7 @@ $('old').onclick = async () => {
   const out = areas().filter(aged);
   if (!confirm(`刪除 ${out.length} 個超過 ${DAYS} 天的範圍？`)) return;
   save(K_AREAS, areas().filter(a => !aged(a)));
-  drawAreas(); await prune(out.flatMap(a => tilesFor(a.box).map(t => t.url)));
+  drawAreas(); await prune(out.flatMap(a => tilesOf(a, true).map(t => t.url)));
 };
 async function drawAreas() {
   const all = areas(), gone = await Promise.all(all.map(a => a.failed ? false : stillThere(a).then(ok => !ok)));
@@ -365,7 +378,7 @@ async function drawAreas() {
     const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
     const btn = (text, fn) => { const b = Object.assign(document.createElement('button'), { textContent: text, className: 'quiet' }); b.onclick = fn; return b; };
     d.textContent = a.name || '未命名';
-    s.textContent = `${km(a.box)}，${mb(a.bytes)}` + (gone[n] ? '，圖檔已被手機清除' : a.failed ? `，缺 ${a.failed} 張` : a.v !== 2 ? '，未含電子地圖和正射影像' : '')
+    s.textContent = `${km(a.box)}，${mb(a.bytes)}，${new Date(a.at || a.id).toLocaleDateString('zh-TW')}` + (gone[n] ? '，圖檔已被手機清除' : a.failed ? `，缺 ${a.failed} 張` : a.v !== 2 ? '，未含電子地圖和正射影像' : '')
       + (aged(a) ? `，已超過 ${DAYS} 天` : '');
     d.append(s); li.append(d, btn('前往', () => { closeSheet(); map.fitBounds(a.box, { padding: 10 }); }));
     if (gone[n] || a.failed || a.v !== 2) li.append(btn('補齊', () => download(a)));
@@ -373,13 +386,13 @@ async function drawAreas() {
       if (job) { $('msg').textContent = '下載中，請等下載完成再刪除。'; return; }
       if (!confirm(`刪除「${a.name}」的離線地圖？`)) return;
       save(K_AREAS, areas().filter(q => q.id !== a.id));
-      drawAreas(); await prune(tilesFor(a.box).map(t => t.url));
+      drawAreas(); await prune(tilesOf(a, true).map(t => t.url));
     }));
     return li;
   }));
   if (!all.length) $('list').innerHTML = '<li>還沒有下載任何範圍。</li>';
   $('old').hidden = !all.some(aged);
-  const show = () => map.getSource('saved').setData({ type: 'FeatureCollection', features: all.map(({ box: b }) => ({ type: 'Feature', properties: {},
+  const show = () => map.getSource('saved').setData({ type: 'FeatureCollection', features: all.flatMap(boxesOf).map(b => ({ type: 'Feature', properties: {},
     geometry: { type: 'LineString', coordinates: [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]] } })) });
   map.getSource('saved') ? show() : map.once('load', show);
 }
