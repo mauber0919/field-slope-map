@@ -155,7 +155,7 @@ const map = new maplibregl.Map({
       track: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
     },
     layers: [
-      { id: 'bg', type: 'background', paint: { 'background-color': '#dfe6e2' } },
+      { id: 'bg', type: 'background', paint: { 'background-color': '#dfe9f3' } },
       { id: 'slope', type: 'raster', source: 'slope' },
       { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5 } },
       { id: 'emap', type: 'raster', source: 'emap', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5 } },
@@ -193,7 +193,7 @@ function set3d(on) {
     map.setTerrain({ source: 'dem', exaggeration: 1 });
     if (!map.getLayer('gap')) map.addLayer({ id: 'gap', type: 'line', source: 'gap',
       paint: { 'line-color': '#c2255c', 'line-width': 3, 'line-dasharray': [2, 2] } });
-    map.setSky({ 'sky-color': '#7fb0d0', 'horizon-color': '#dfe6e2', 'fog-color': '#dfe6e2', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.5, 'fog-ground-blend': 0.9 });
+    map.setSky({ 'sky-color': '#7fb0d0', 'horizon-color': '#dfe9f3', 'fog-color': '#dfe9f3', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.5, 'fog-ground-blend': 0.9 });
     // tilt only after the heights are in, or the camera ends up against the mountainside
     Promise.race([new Promise(r => map.once('idle', r)), new Promise(r => setTimeout(r, 4000))])
       .then(() => { if (is3d) map.easeTo({ pitch: 65, duration: 800 }); });
