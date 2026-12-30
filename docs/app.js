@@ -5,7 +5,12 @@ const DEM = new URL('dem/', location.href).href;
 // This site shares its address with the owner's other GitHub Pages sites, so stored names carry a prefix
 const CACHE = 'fsm-tiles-v1', K_VIEW = 'fsm.view', K_AREAS = 'fsm.areas', K_BASE = 'fsm.base';
 // National Land Surveying and Mapping Center: general map with contours, orthophoto, and a transparent label layer
-const NLSC = n => `https://wmts.nlsc.gov.tw/wmts/${n}/default/GoogleMapsCompatible/{z}/{y}/{x}`;
+// (its addresses put the row before the column)
+const nlsc = n => (z, x, y) => `https://wmts.nlsc.gov.tw/wmts/${n}/default/GoogleMapsCompatible/${z}/${y}/${x}`;
+// where each kind of tile comes from
+const URLS = { slope: (z, x, y) => `${SLOPE}${z}/${x}/${y}.png`, geo: (z, x, y) => `${GEO}${z}/${x}/${y}.png`,
+  dem: (z, x, y) => `${DEM}${z}/${x}/${y}.webp`, emap: nlsc('EMAP5'), photo: nlsc('PHOTO2'), label: nlsc('EMAP2') };
+const DAYS = 30;               // a saved area older than this is marked in the list
 // which layers each choice in the menu shows
 // geology and the general map are drawn half transparent over the slope map; the orthophoto is shown on its own
 const BASES = { slope: ['slope'], geo: ['slope', 'geo'], emap: ['slope', 'emap'], photo: ['photo', 'label'] };
@@ -13,10 +18,11 @@ const BASES = { slope: ['slope'], geo: ['slope', 'geo'], emap: ['slope', 'emap']
 // that keep the wider surroundings visible when zoomed out without network.
 const SLOPE_Z = [8, 15];
 const DEM_Z = [8, 13];
-const MAX_TILES = 3500;        // per area, to stay light on the public server
+const MAX_TILES = 7000;        // per area over all five kinds of map, to stay light on the public servers
 // Average tile size by zoom (bytes), measured in mountain terrain
 const AVG = { 8: 91e3, 9: 135e3, 10: 119e3, 11: 141e3, 12: 136e3, 13: 126e3, 14: 108e3, 15: 68e3 };
 const AVG_GEO = { 8: 66e3, 9: 80e3, 10: 60e3, 11: 37e3, 12: 32e3, 13: 26e3, 14: 17e3, 15: 10e3 };
+const AVG_NLSC = { emap: 22e3, photo: 32e3, label: 6e3 };      // rough, from a few mountain tiles
 // Block with no elevation in the source DEM, as TWD97 cell edges and as an outline to draw
 const GAP_E = [250830, 263470], GAP_N = [2704690, 2717430];
 const GAP = [[121.0083, 24.4488], [121.1328, 24.4488], [121.1329, 24.5636], [121.0083, 24.5637], [121.0083, 24.4488]];
@@ -57,10 +63,10 @@ function flatTile() {          // sea level everywhere, terrarium encoding
 }
 // Outside a saved area there is no detailed tile, so enlarge the nearest saved
 // coarser one. It keeps the surroundings visible in 3D when there is no network.
-async function fromCoarser(base, ext, key, minz, isDem) {
+async function fromCoarser(kind, key, minz, isDem) {
   const [z, x, y] = key.split('/').map(Number), cache = await store().catch(() => null);
   for (let d = 1; cache && z - d >= minz; d++) {
-    const n = 2 ** d, hit = await cache.match(`${base}${z - d}/${Math.floor(x / n)}/${Math.floor(y / n)}${ext}`);
+    const n = 2 ** d, hit = await cache.match(URLS[kind](z - d, Math.floor(x / n), Math.floor(y / n)));
     if (!hit) continue;
     const img = await createImageBitmap(await hit.blob(), { colorSpaceConversion: 'none' });
     const c = document.createElement('canvas'); c.width = c.height = 256;
@@ -80,22 +86,20 @@ async function fromCoarser(base, ext, key, minz, isDem) {
   }
   return null;
 }
-async function tileOrCoarser(base, ext, key, minz, isDem, signal) {
-  try { return await getTile(base + key + ext, signal); }
+async function tileOrCoarser(kind, key, minz, isDem, signal) {
+  try { return await getTile(URLS[kind](...key.split('/')), signal); }
   catch (e) {
-    const alt = signal.aborted ? null : await fromCoarser(base, ext, key, minz, isDem);
+    const alt = signal.aborted ? null : await fromCoarser(kind, key, minz, isDem);
     if (alt) return alt;
     throw e;
   }
 }
-maplibregl.addProtocol('slope', async (p, ac) =>
-  ({ data: await tileOrCoarser(SLOPE, '.png', p.url.slice(8), SLOPE_Z[0], false, ac.signal) }));
-maplibregl.addProtocol('geo', async (p, ac) =>
-  ({ data: await tileOrCoarser(GEO, '.png', p.url.slice(6), SLOPE_Z[0], false, ac.signal) }));
+for (const kind of ['slope', 'geo', 'emap', 'photo', 'label']) maplibregl.addProtocol(kind, async (p, ac) =>
+  ({ data: await tileOrCoarser(kind, p.url.slice(kind.length + 3), SLOPE_Z[0], false, ac.signal) }));
 maplibregl.addProtocol('dem', async (p, ac) => {
   const k = p.url.slice(6);
   await ready;
-  return { data: demIndex.tiles[k] ? await tileOrCoarser(DEM, '.webp', k, DEM_Z[0], true, ac.signal) : await flatTile() };
+  return { data: demIndex.tiles[k] ? await tileOrCoarser('dem', k, DEM_Z[0], true, ac.signal) : await flatTile() };
 });
 
 /* ---------- coordinates ---------- */
@@ -134,15 +138,16 @@ const map = new maplibregl.Map({
   // tilting is only allowed in 3D (set3d raises maxPitch), so a 2D view is always straight down
   container: 'map', center: start.c, zoom: start.z, minZoom: 6, maxZoom: 18, maxPitch: 0,
   maxBounds: [[118.5, 20.8], [123.5, 26.5]], attributionControl: false, fadeDuration: 0,
+  pixelRatio: Math.min(devicePixelRatio, 2),       // phones with 3x screens draw much faster at 2x and look nearly the same
   style: {
     version: 8,
     sources: {
       slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1],
         bounds: [119.86, 21.81, 122.06, 25.44], attribution: '坡度圖、地質圖：地礦中心山崩雲｜地形：內政部 20m DEM' },
       geo: { type: 'raster', tiles: ['geo://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1], bounds: [119.86, 21.81, 122.06, 25.44] },
-      emap: { type: 'raster', tiles: [NLSC('EMAP5')], tileSize: 256, maxzoom: 19, attribution: '電子地圖、正射影像：內政部國土測繪中心' },
-      photo: { type: 'raster', tiles: [NLSC('PHOTO2')], tileSize: 256, maxzoom: 19 },
-      label: { type: 'raster', tiles: [NLSC('EMAP2')], tileSize: 256, maxzoom: 19 },
+      emap: { type: 'raster', tiles: ['emap://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '電子地圖、正射影像：內政部國土測繪中心' },
+      photo: { type: 'raster', tiles: ['photo://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19 },
+      label: { type: 'raster', tiles: ['label://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19 },
       dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 13, encoding: 'terrarium' },
       gap: { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [GAP] } } },
       saved: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
@@ -231,16 +236,19 @@ function areas() {
   const a = load(K_AREAS, []);
   return Array.isArray(a) ? a.filter(q => q && Array.isArray(q.box) && q.box.length === 4 && q.box.every(Number.isFinite) && q.box[2] > q.box[0] && q.box[3] > q.box[1]) : [];
 }
-function tilesFor(b) {
+// full = with the general map and orthophoto too; areas saved before those were added do not have them
+const tilesOf = a => tilesFor(a.box, a.v === 2);
+function tilesFor(b, full = true) {
   const out = [];
   const each = ([z0, z1], fn) => {
     for (let z = z0; z <= z1; z++)
       for (let x = Math.floor(tx(b[0], z)); x <= Math.floor(tx(b[2], z)); x++)
         for (let y = Math.floor(ty(b[3], z)); y <= Math.floor(ty(b[1], z)); y++) fn(z, x, y);
   };
-  each(SLOPE_Z, (z, x, y) => out.push({ url: `${SLOPE}${z}/${x}/${y}.png`, size: AVG[z] }));
-  each(SLOPE_Z, (z, x, y) => out.push({ url: `${GEO}${z}/${x}/${y}.png`, size: AVG_GEO[z] }));
-  each(DEM_Z, (z, x, y) => { const s = demIndex.tiles[`${z}/${x}/${y}`]; if (s) out.push({ url: `${DEM}${z}/${x}/${y}.webp`, size: s }); });
+  each(SLOPE_Z, (z, x, y) => out.push({ url: URLS.slope(z, x, y), size: AVG[z] }));
+  each(SLOPE_Z, (z, x, y) => out.push({ url: URLS.geo(z, x, y), size: AVG_GEO[z] }));
+  each(DEM_Z, (z, x, y) => { const s = demIndex.tiles[`${z}/${x}/${y}`]; if (s) out.push({ url: URLS.dem(z, x, y), size: s }); });
+  if (full) for (const k of ['emap', 'photo', 'label']) each(SLOPE_Z, (z, x, y) => out.push({ url: URLS[k](z, x, y), size: AVG_NLSC[k] }));
   return out;
 }
 function viewBox() {
@@ -264,7 +272,7 @@ function showEstimate() {
   $('est').textContent = is3d ? '請先切回 2D，再選要下載的範圍。'
     : !ok ? '畫面中沒有坡度圖。'
     : !fits ? `目前畫面 ${km(b)}，範圍太大。請放大地圖再下載。`
-    : `下載目前畫面：${km(b)}，約 ${mb(t.reduce((s, q) => s + q.size, 0))}` + (navigator.onLine ? '' : '（需要網路）');
+    : `下載目前畫面，約 ${mb(t.reduce((s, q) => s + q.size, 0))}` + (navigator.onLine ? '' : '（需要網路）');
 }
 // One tile, given up after 15 s so a stalled connection cannot hang the download
 async function fetchBuf(url, signal) {
@@ -323,7 +331,7 @@ async function download(fix) {
     if (!fix) await prune(list.map(t => t.url));
     $('msg').textContent = full ? '手機空間不足，這次下載沒有保存。' : fix ? '已取消。' : '已取消，沒有保存。';
   } else {
-    const entry = { id: fix ? fix.id : Date.now(), name, box, bytes, failed };
+    const entry = { id: fix ? fix.id : Date.now(), name, box, bytes, failed, v: 2, at: Date.now() };
     save(K_AREAS, fix ? areas().map(a => a.id === fix.id ? entry : a) : [...areas(), entry]);
     if (!fix) $('name').value = '';
     $('msg').textContent = lost ? `連線中斷或訊號太弱，「${name}」還缺 ${failed} 張圖。有網路時請按「補齊」。`
@@ -333,25 +341,34 @@ async function download(fix) {
 }
 // delete the given tiles unless a saved area still uses them
 async function prune(urls) {
-  const keep = new Set(areas().flatMap(a => tilesFor(a.box).map(t => t.url))), cache = await store().catch(() => null);
+  const keep = new Set(areas().flatMap(a => tilesOf(a).map(t => t.url))), cache = await store().catch(() => null);
   if (cache) for (const u of urls) if (!keep.has(u)) await cache.delete(u);
 }
 // The browser may clear saved tiles on its own, so look at a few before calling an area ready
 async function stillThere(a) {
-  const t = tilesFor(a.box), cache = await store().catch(() => null);
+  const t = tilesOf(a), cache = await store().catch(() => null);
   if (!cache) return false;
   for (let k = 0; k < 6; k++) if (!await cache.match(t[Math.floor(k * (t.length - 1) / 5)].url)) return false;
   return true;
 }
+const aged = a => Date.now() - (a.at || a.id) > DAYS * 864e5;
+$('old').onclick = async () => {
+  if (job) { $('msg').textContent = '下載中，請等下載完成再刪除。'; return; }
+  const out = areas().filter(aged);
+  if (!confirm(`刪除 ${out.length} 個超過 ${DAYS} 天的範圍？`)) return;
+  save(K_AREAS, areas().filter(a => !aged(a)));
+  drawAreas(); await prune(out.flatMap(a => tilesFor(a.box).map(t => t.url)));
+};
 async function drawAreas() {
   const all = areas(), gone = await Promise.all(all.map(a => a.failed ? false : stillThere(a).then(ok => !ok)));
   $('list').replaceChildren(...all.map((a, n) => {
     const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
     const btn = (text, fn) => { const b = Object.assign(document.createElement('button'), { textContent: text, className: 'quiet' }); b.onclick = fn; return b; };
     d.textContent = a.name || '未命名';
-    s.textContent = `${km(a.box)}，${mb(a.bytes)}` + (gone[n] ? '，圖檔已被手機清除' : a.failed ? `，缺 ${a.failed} 張` : '');
+    s.textContent = `${km(a.box)}，${mb(a.bytes)}` + (gone[n] ? '，圖檔已被手機清除' : a.failed ? `，缺 ${a.failed} 張` : a.v !== 2 ? '，未含電子地圖和正射影像' : '')
+      + (aged(a) ? `，已超過 ${DAYS} 天` : '');
     d.append(s); li.append(d, btn('前往', () => { closeSheet(); map.fitBounds(a.box, { padding: 10 }); }));
-    if (gone[n] || a.failed) li.append(btn('補齊', () => download(a)));
+    if (gone[n] || a.failed || a.v !== 2) li.append(btn('補齊', () => download(a)));
     li.append(btn('刪除', async () => {
       if (job) { $('msg').textContent = '下載中，請等下載完成再刪除。'; return; }
       if (!confirm(`刪除「${a.name}」的離線地圖？`)) return;
@@ -361,6 +378,7 @@ async function drawAreas() {
     return li;
   }));
   if (!all.length) $('list').innerHTML = '<li>還沒有下載任何範圍。</li>';
+  $('old').hidden = !all.some(aged);
   const show = () => map.getSource('saved').setData({ type: 'FeatureCollection', features: all.map(({ box: b }) => ({ type: 'Feature', properties: {},
     geometry: { type: 'LineString', coordinates: [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]] } })) });
   map.getSource('saved') ? show() : map.once('load', show);
