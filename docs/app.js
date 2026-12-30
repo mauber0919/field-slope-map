@@ -143,12 +143,13 @@ const map = new maplibregl.Map({
     version: 8,
     sources: {
       slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1],
-        bounds: [119.86, 21.81, 122.06, 25.44], attribution: '坡度圖、地質圖：地礦中心山崩雲｜地形：內政部 20m DEM' },
-      geo: { type: 'raster', tiles: ['geo://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1], bounds: [119.86, 21.81, 122.06, 25.44] },
-      emap: { type: 'raster', tiles: ['emap://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '電子地圖、正射影像：內政部國土測繪中心' },
-      photo: { type: 'raster', tiles: ['photo://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19 },
+        bounds: [119.86, 21.81, 122.06, 25.44], attribution: '坡度圖：地礦中心山崩雲' },
+      geo: { type: 'raster', tiles: ['geo://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1], bounds: [119.86, 21.81, 122.06, 25.44],
+        attribution: '地質圖：地礦中心山崩雲' },
+      emap: { type: 'raster', tiles: ['emap://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '電子地圖：內政部國土測繪中心' },
+      photo: { type: 'raster', tiles: ['photo://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '正射影像：內政部國土測繪中心' },
       label: { type: 'raster', tiles: ['label://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19 },
-      dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 13, encoding: 'terrarium' },
+      dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 13, encoding: 'terrarium', attribution: '地形：內政部 20m DEM' },
       gap: { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [GAP] } } },
       saved: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       track: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
