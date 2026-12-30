@@ -7,8 +7,8 @@ const CACHE = 'fsm-tiles-v1', K_VIEW = 'fsm.view', K_AREAS = 'fsm.areas', K_BASE
 // National Land Surveying and Mapping Center: general map with contours, orthophoto, and a transparent label layer
 const NLSC = n => `https://wmts.nlsc.gov.tw/wmts/${n}/default/GoogleMapsCompatible/{z}/{y}/{x}`;
 // which layers each choice in the menu shows
-// every overlay is drawn half transparent over the slope map
-const BASES = { slope: ['slope'], geo: ['slope', 'geo'], emap: ['slope', 'emap'], photo: ['slope', 'photo', 'label'] };
+// geology and the general map are drawn half transparent over the slope map; the orthophoto is shown on its own
+const BASES = { slope: ['slope'], geo: ['slope', 'geo'], emap: ['slope', 'emap'], photo: ['photo', 'label'] };
 // z15 is 4.4 m per pixel, finer than the 6 m source. z8-9 are a handful of tiles
 // that keep the wider surroundings visible when zoomed out without network.
 const SLOPE_Z = [8, 15];
@@ -153,7 +153,7 @@ const map = new maplibregl.Map({
       { id: 'slope', type: 'raster', source: 'slope' },
       { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5 } },
       { id: 'emap', type: 'raster', source: 'emap', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5 } },
-      { id: 'photo', type: 'raster', source: 'photo', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5 } },
+      { id: 'photo', type: 'raster', source: 'photo', layout: { visibility: 'none' } },
       { id: 'label', type: 'raster', source: 'label', layout: { visibility: 'none' } },
       { id: 'saved', type: 'line', source: 'saved', paint: { 'line-color': '#d9480f', 'line-width': 3 } },
       // imported tracks: in 3D MapLibre lays these on the terrain surface by itself
