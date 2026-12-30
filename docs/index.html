@@ -22,7 +22,12 @@
     <button id="b2d" aria-pressed="true">2D</button>
     <button id="b3d" aria-pressed="false">3D</button>
   </div>
-  <div class="seg"><button id="bgeo" aria-pressed="false">地質</button></div>
+  <select id="base" aria-label="顯示的地圖">
+    <option value="slope">坡度圖</option>
+    <option value="geo">地質圖</option>
+    <option value="emap">電子地圖（需網路）</option>
+    <option value="photo">正射影像（需網路）</option>
+  </select>
   <span id="net" role="status"></span>
 </div>
 
@@ -55,7 +60,7 @@
   <ul id="list"></ul>
   <p id="use" class="small"></p>
   <p class="small">iPhone 請先用 Safari 的「分享 → 加入主畫面」，再從主畫面開啟並下載。Safari 和主畫面的下載內容不共用。</p>
-  <p class="small">坡度圖（6 公尺解析度）與五萬分之一地質圖：經濟部地質調查及礦業管理中心「山崩雲」。地形：內政部 20 公尺 DEM。僅供參考，實際位置與坡度以現地為準。</p>
+  <p class="small">坡度圖（6 公尺解析度）與五萬分之一地質圖：經濟部地質調查及礦業管理中心「山崩雲」。地形：內政部 20 公尺 DEM。電子地圖與正射影像：內政部國土測繪中心，只能連線時看，不會下載。僅供參考，實際位置與坡度以現地為準。</p>
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.0/dist/maplibre-gl.js" crossorigin="anonymous"></script>

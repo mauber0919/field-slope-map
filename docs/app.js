@@ -3,7 +3,11 @@ const SLOPE = 'https://landslide.geologycloud.tw/jlwmts/jetlink/Slp20/GoogleMaps
 const GEO = SLOPE.replace('Slp20', 'gm50000');   // 1:50,000 geology
 const DEM = new URL('dem/', location.href).href;
 // This site shares its address with the owner's other GitHub Pages sites, so stored names carry a prefix
-const CACHE = 'fsm-tiles-v1', K_VIEW = 'fsm.view', K_AREAS = 'fsm.areas';
+const CACHE = 'fsm-tiles-v1', K_VIEW = 'fsm.view', K_AREAS = 'fsm.areas', K_BASE = 'fsm.base';
+// National Land Surveying and Mapping Center: general map with contours, orthophoto, and a transparent label layer
+const NLSC = n => `https://wmts.nlsc.gov.tw/wmts/${n}/default/GoogleMapsCompatible/{z}/{y}/{x}`;
+// which layers each choice in the menu shows
+const BASES = { slope: ['slope'], geo: ['slope', 'geo'], emap: ['emap'], photo: ['photo', 'label'] };
 // z15 is 4.4 m per pixel, finer than the 6 m source. z8-9 are a handful of tiles
 // that keep the wider surroundings visible when zoomed out without network.
 const SLOPE_Z = [8, 15];
@@ -135,6 +139,9 @@ const map = new maplibregl.Map({
       slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1],
         bounds: [119.86, 21.81, 122.06, 25.44], attribution: '坡度圖、地質圖：地礦中心山崩雲｜地形：內政部 20m DEM' },
       geo: { type: 'raster', tiles: ['geo://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1], bounds: [119.86, 21.81, 122.06, 25.44] },
+      emap: { type: 'raster', tiles: [NLSC('EMAP5')], tileSize: 256, maxzoom: 19, attribution: '電子地圖、正射影像：內政部國土測繪中心' },
+      photo: { type: 'raster', tiles: [NLSC('PHOTO2')], tileSize: 256, maxzoom: 19 },
+      label: { type: 'raster', tiles: [NLSC('EMAP2')], tileSize: 256, maxzoom: 19 },
       dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 13, encoding: 'terrarium' },
       gap: { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [GAP] } } },
       saved: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
@@ -143,6 +150,9 @@ const map = new maplibregl.Map({
       { id: 'bg', type: 'background', paint: { 'background-color': '#dfe6e2' } },
       { id: 'slope', type: 'raster', source: 'slope' },
       { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5 } },
+      { id: 'emap', type: 'raster', source: 'emap', layout: { visibility: 'none' } },
+      { id: 'photo', type: 'raster', source: 'photo', layout: { visibility: 'none' } },
+      { id: 'label', type: 'raster', source: 'label', layout: { visibility: 'none' } },
       { id: 'saved', type: 'line', source: 'saved', paint: { 'line-color': '#d9480f', 'line-width': 3 } }
     ]
   }
@@ -181,13 +191,13 @@ function set3d(on) {
 $('b2d').onclick = () => is3d && set3d(false);
 $('b3d').onclick = () => !is3d && set3d(true);
 
-let geoOn = false;
-function setGeo(on) {
-  geoOn = on;
-  $('bgeo').setAttribute('aria-pressed', on);
-  map.setLayoutProperty('geo', 'visibility', on ? 'visible' : 'none');
+function setBase(name) {
+  if (!BASES[name]) name = 'slope';
+  $('base').value = name; save(K_BASE, name);
+  for (const id of ['slope', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', BASES[name].includes(id) ? 'visible' : 'none');
 }
-$('bgeo').onclick = () => setGeo(!geoOn);
+$('base').onchange = e => setBase(e.target.value);
+map.once('load', () => setBase(load(K_BASE, 'slope')));
 
 let pin, tapNo = 0;
 map.on('click', async e => {
