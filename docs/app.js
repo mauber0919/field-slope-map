@@ -20,8 +20,10 @@ const $ = id => document.getElementById(id);
 const warn = t => { $('warn').textContent = t; $('warn').hidden = false; };
 
 /* ---------- storage: the app must keep working when the browser refuses it ---------- */
-const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* carry on without it */ } };
+// what was saved in this visit is also kept in memory, so the list stays right when the browser refuses to store it
+const mem = {};
+const load = (k, d) => { if (k in mem) return mem[k]; try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { mem[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* carry on without it */ } };
 const store = () => self.caches ? caches.open(CACHE) : Promise.reject(new Error('no storage'));
 
 // Without the tile list every elevation tile would be flat, so say so instead
@@ -121,7 +123,7 @@ async function elevation(lon, lat) {
 
 /* ---------- map ---------- */
 const seen = load(K_VIEW, null);
-const start = seen && Array.isArray(seen.c) && seen.c.length === 2 && seen.c.every(Number.isFinite) && Number.isFinite(seen.z)
+const start = seen && Array.isArray(seen.c) && seen.c.length === 2 && seen.c[0] >= 118.5 && seen.c[0] <= 123.5 && seen.c[1] >= 20.8 && seen.c[1] <= 26.5 && seen.z >= 6 && seen.z <= 18
   ? seen : { c: [121.0, 23.7], z: 7.5 };
 const map = new maplibregl.Map({
   // tilting is only allowed in 3D (set3d raises maxPitch), so a 2D view is always straight down
@@ -205,7 +207,7 @@ $('infox').onclick = () => { $('info').hidden = true; pin?.remove(); };
 /* ---------- offline areas ---------- */
 function areas() {
   const a = load(K_AREAS, []);
-  return Array.isArray(a) ? a.filter(q => q && Array.isArray(q.box) && q.box.length === 4 && q.box.every(Number.isFinite)) : [];
+  return Array.isArray(a) ? a.filter(q => q && Array.isArray(q.box) && q.box.length === 4 && q.box.every(Number.isFinite) && q.box[2] > q.box[0] && q.box[3] > q.box[1]) : [];
 }
 function tilesFor(b) {
   const out = [];
@@ -223,7 +225,7 @@ function viewBox() {
   const b = map.getBounds();
   return [Math.max(b.getWest(), 119.86), Math.max(b.getSouth(), 21.81), Math.min(b.getEast(), 122.06), Math.min(b.getNorth(), 25.44)];
 }
-const mb = n => n < 1e6 ? '不到 1 MB' : Math.round(n / 1e6) + ' MB';
+const mb = n => !(n >= 1e6) ? '不到 1 MB' : Math.round(n / 1e6) + ' MB';
 function km(b) {
   const h = (b[3] - b[1]) * 110.8, w = (b[2] - b[0]) * 111.32 * Math.cos((b[1] + b[3]) / 2 * Math.PI / 180);
   return `${w.toFixed(1)} × ${h.toFixed(1)} 公里`;
@@ -242,6 +244,16 @@ function showEstimate() {
     : !fits ? `目前畫面 ${km(b)}，範圍太大。請放大地圖再下載。`
     : `下載目前畫面：${km(b)}，約 ${mb(t.reduce((s, q) => s + q.size, 0))}` + (navigator.onLine ? '' : '（需要網路）');
 }
+// One tile, given up after 15 s so a stalled connection cannot hang the download
+async function fetchBuf(url, signal) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 15000), stop = () => c.abort();
+  signal.addEventListener('abort', stop);
+  try {
+    const r = await fetch(url, { signal: c.signal });
+    if (!r.ok) throw new Error(r.status);
+    return [await r.arrayBuffer(), r.headers.get('content-type')];
+  } finally { clearTimeout(t); signal.removeEventListener('abort', stop); }
+}
 // Downloads the current view as a new area, or fills in the missing tiles of an existing one
 async function download(fix) {
   if (job) return;
@@ -251,7 +263,7 @@ async function download(fix) {
   if (!name) { const used = new Set(areas().map(a => a.name)); let n = 1; while (used.has(`範圍 ${n}`)) n++; name = `範圍 ${n}`; }
   const cache = await store().catch(() => null);
   if (!cache) { job = null; $('msg').textContent = '這個瀏覽器不允許儲存檔案，無法下載離線地圖。'; return; }
-  let done = 0, bytes = 0, failed = 0, full = false, lost = false, i = 0;
+  let done = 0, bytes = 0, failed = 0, bad = 0, full = false, lost = false, i = 0;
   $('go').disabled = true; $('prog').hidden = false; $('msg').textContent = '';
   navigator.storage?.persist?.();
   const stopped = () => ac.signal.aborted || lost;
@@ -262,18 +274,17 @@ async function download(fix) {
       for (let a = 0; a < 3 && !ok && !stopped(); a++) {
         try {
           const old = await cache.match(url);
-          if (old) bytes += (await old.arrayBuffer()).byteLength;
+          if (old) { const n = (await old.arrayBuffer()).byteLength; bytes += n; }
           else {
-            const r = await fetch(url, { signal: ac.signal });
-            if (!r.ok) throw new Error(r.status);
-            const buf = await r.arrayBuffer();
-            await cache.put(url, new Response(buf, { headers: { 'content-type': r.headers.get('content-type') || 'image/png' } }));
+            const [buf, type] = await fetchBuf(url, ac.signal);
+            await cache.put(url, new Response(buf, { headers: { 'content-type': type || 'image/png' } }));
             bytes += buf.byteLength;
           }
-          ok = true;
+          ok = true; bad = 0;
         } catch (e) {
           if (e.name === 'QuotaExceededError') { full = true; ac.abort(); }
-          else if (!navigator.onLine) lost = true;   // the rest cannot succeed either: stop instead of retrying each
+          // phones often still say 'online' with no signal, so several failures in a row also count as no network
+          else if (!navigator.onLine || ++bad >= 6) lost = true;   // the rest cannot succeed either: stop instead of retrying each
           else await new Promise(s => setTimeout(s, 600 * (a + 1)));
         }
       }
@@ -293,7 +304,7 @@ async function download(fix) {
     const entry = { id: fix ? fix.id : Date.now(), name, box, bytes, failed };
     save(K_AREAS, fix ? areas().map(a => a.id === fix.id ? entry : a) : [...areas(), entry]);
     if (!fix) $('name').value = '';
-    $('msg').textContent = lost ? `網路中斷，「${name}」還缺 ${failed} 張圖。有網路時請按「補齊」。`
+    $('msg').textContent = lost ? `連線中斷或訊號太弱，「${name}」還缺 ${failed} 張圖。有網路時請按「補齊」。`
       : failed ? `「${name}」有 ${failed} 張圖沒下載成功，請按「補齊」。` : `「${name}」已可離線使用。`;
   }
   drawAreas(); showEstimate();
@@ -315,11 +326,12 @@ async function drawAreas() {
   $('list').replaceChildren(...all.map((a, n) => {
     const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
     const btn = (text, fn) => { const b = Object.assign(document.createElement('button'), { textContent: text, className: 'quiet' }); b.onclick = fn; return b; };
-    d.textContent = a.name;
+    d.textContent = a.name || '未命名';
     s.textContent = `${km(a.box)}，${mb(a.bytes)}` + (gone[n] ? '，圖檔已被手機清除' : a.failed ? `，缺 ${a.failed} 張` : '');
     d.append(s); li.append(d, btn('前往', () => { closeSheet(); map.fitBounds(a.box, { padding: 10 }); }));
     if (gone[n] || a.failed) li.append(btn('補齊', () => download(a)));
     li.append(btn('刪除', async () => {
+      if (job) { $('msg').textContent = '下載中，請等下載完成再刪除。'; return; }
       if (!confirm(`刪除「${a.name}」的離線地圖？`)) return;
       save(K_AREAS, areas().filter(q => q.id !== a.id));
       drawAreas(); await prune(tilesFor(a.box).map(t => t.url));
@@ -336,8 +348,9 @@ async function drawAreas() {
 // The sheet is a step in the browser history, so the phone's back button closes it instead of leaving the app
 function closeSheet() { $('sheet').hidden = true; if (history.state?.sheet) history.back(); }
 addEventListener('popstate', () => { $('sheet').hidden = true; });
+if (history.state?.sheet) history.back();        // reloaded with the sheet open: drop its leftover history step
 $('bdl').onclick = () => {
-  $('info').hidden = true; $('sheet').hidden = false; $('msg').textContent = '';
+  $('info').hidden = true; pin?.remove(); $('sheet').hidden = false; $('msg').textContent = '';
   if (!history.state?.sheet) history.pushState({ sheet: 1 }, '');
   showEstimate(); drawAreas();
 };
