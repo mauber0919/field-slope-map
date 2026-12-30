@@ -226,7 +226,7 @@ map.on('click', async e => {
   draw('讀取高程…'); $('info').hidden = false;
   try {
     const h = await elevation(lng, lat);
-    draw(h === null ? '此處沒有 DEM 高程' : `高程約 ${h.toFixed(0)} 公尺`);
+    draw(h === null ? '此處沒有 DEM 高程' : `正高約 ${h.toFixed(0)} 公尺`);
   } catch { draw('高程未下載'); }
 });
 $('infox').onclick = () => { $('info').hidden = true; pin?.remove(); };
