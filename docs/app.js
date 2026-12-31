@@ -134,6 +134,10 @@ async function elevation(lon, lat) {
 const seen = load(K_VIEW, null);
 const start = seen && Array.isArray(seen.c) && seen.c.length === 2 && seen.c[0] >= 118.5 && seen.c[0] <= 123.5 && seen.c[1] >= 20.8 && seen.c[1] <= 26.5 && seen.z >= 6 && seen.z <= 18
   ? seen : { c: [121.0, 23.7], z: 7.5 };
+// The map chosen last time is shown from the first frame, not switched to once everything has loaded
+let base = load(K_BASE, 'slope');
+if (!Object.hasOwn(BASES, base)) base = 'slope';
+const vis = id => BASES[base].includes(id) ? 'visible' : 'none';
 const map = new maplibregl.Map({
   // tilting is only allowed in 3D (set3d raises maxPitch), so a 2D view is always straight down
   container: 'map', center: start.c, zoom: start.z, minZoom: 6, maxZoom: 18, maxPitch: 0,
@@ -156,11 +160,11 @@ const map = new maplibregl.Map({
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#dfe9f3' } },
-      { id: 'slope', type: 'raster', source: 'slope' },
-      { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5 } },
-      { id: 'emap', type: 'raster', source: 'emap', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5 } },
-      { id: 'photo', type: 'raster', source: 'photo', layout: { visibility: 'none' } },
-      { id: 'label', type: 'raster', source: 'label', layout: { visibility: 'none' } },
+      { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: vis('slope') } },
+      { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: vis('geo') }, paint: { 'raster-opacity': 0.5 } },
+      { id: 'emap', type: 'raster', source: 'emap', layout: { visibility: vis('emap') }, paint: { 'raster-opacity': 0.5 } },
+      { id: 'photo', type: 'raster', source: 'photo', layout: { visibility: vis('photo') } },
+      { id: 'label', type: 'raster', source: 'label', layout: { visibility: vis('label') } },
       { id: 'saved', type: 'line', source: 'saved', paint: { 'line-color': '#d9480f', 'line-width': 3 } },
       // imported tracks: in 3D MapLibre lays these on the terrain surface by itself
       { id: 'track-edge', type: 'line', source: 'track', filter: ['==', ['geometry-type'], 'LineString'],
@@ -208,11 +212,12 @@ $('b3d').onclick = () => !is3d && set3d(true);
 
 function setBase(name) {
   if (!Object.hasOwn(BASES, name)) name = 'slope';
-  $('base').value = name; save(K_BASE, name);
-  for (const id of ['slope', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', BASES[name].includes(id) ? 'visible' : 'none');
+  $('base').value = base = name; save(K_BASE, name);
+  const go = () => { for (const id of ['slope', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', vis(id)); };
+  map.style?._loaded ? go() : map.once('styledata', go);
 }
 $('base').onchange = e => setBase(e.target.value);
-map.once('load', () => setBase(load(K_BASE, 'slope')));
+$('base').value = base;
 
 let pin, tapNo = 0;
 map.on('click', async e => {
