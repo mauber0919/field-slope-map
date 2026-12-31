@@ -210,6 +210,19 @@ function set3d(on) {
 $('b2d').onclick = () => is3d && set3d(false);
 $('b3d').onclick = () => !is3d && set3d(true);
 
+// Holding the wheel button and dragging also turns and tilts, as in desktop GIS (same rates as the right button)
+map.getCanvas().addEventListener('mousedown', e => {
+  if (e.button !== 1) return;
+  e.preventDefault();                               // no browser auto-scroll
+  let x = e.clientX, y = e.clientY;
+  const move = m => {
+    map.jumpTo({ bearing: map.getBearing() + (m.clientX - x) * 0.8, pitch: Math.max(0, Math.min(map.getMaxPitch(), map.getPitch() - (m.clientY - y) * 0.5)) });
+    x = m.clientX; y = m.clientY;
+  };
+  const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
+  addEventListener('mousemove', move); addEventListener('mouseup', up);
+});
+
 function setBase(name) {
   if (!Object.hasOwn(BASES, name)) name = 'slope';
   $('base').value = base = name;
