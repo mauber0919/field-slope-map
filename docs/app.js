@@ -138,6 +138,7 @@ const start = seen && Array.isArray(seen.c) && seen.c.length === 2 && seen.c[0] 
 let base = 'slope';
 const vis = id => BASES[base].includes(id) ? 'visible' : 'none';
 const map = new maplibregl.Map({
+  aroundCenter: false,       // dragging sideways turns the same way wherever the pointer is, as in desktop GIS
   // tilting is only allowed in 3D (set3d raises maxPitch), so a 2D view is always straight down
   container: 'map', center: start.c, zoom: start.z, minZoom: 6, maxZoom: 18, maxPitch: 0,
   maxBounds: [[118.5, 20.8], [123.5, 26.5]], attributionControl: false, fadeDuration: 0,
