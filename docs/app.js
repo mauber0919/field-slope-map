@@ -3,7 +3,7 @@ const SLOPE = 'https://landslide.geologycloud.tw/jlwmts/jetlink/Slp20/GoogleMaps
 const GEO = SLOPE.replace('Slp20', 'gm50000');   // 1:50,000 geology
 const DEM = new URL('dem/', location.href).href;
 // This site shares its address with the owner's other GitHub Pages sites, so stored names carry a prefix
-const CACHE = 'fsm-tiles-v1', K_VIEW = 'fsm.view', K_AREAS = 'fsm.areas', K_BASE = 'fsm.base';
+const CACHE = 'fsm-tiles-v1', K_VIEW = 'fsm.view', K_AREAS = 'fsm.areas';
 // National Land Surveying and Mapping Center: general map with contours, orthophoto, and a transparent label layer
 // (its addresses put the row before the column)
 const nlsc = n => (z, x, y) => `https://wmts.nlsc.gov.tw/wmts/${n}/default/GoogleMapsCompatible/${z}/${y}/${x}`;
@@ -134,9 +134,8 @@ async function elevation(lon, lat) {
 const seen = load(K_VIEW, null);
 const start = seen && Array.isArray(seen.c) && seen.c.length === 2 && seen.c[0] >= 118.5 && seen.c[0] <= 123.5 && seen.c[1] >= 20.8 && seen.c[1] <= 26.5 && seen.z >= 6 && seen.z <= 18
   ? seen : { c: [121.0, 23.7], z: 7.5 };
-// The map chosen last time is shown from the first frame, not switched to once everything has loaded
-let base = load(K_BASE, 'slope');
-if (!Object.hasOwn(BASES, base)) base = 'slope';
+// Every visit starts on the slope map (the owner's choice); the menu only changes it for this visit
+let base = 'slope';
 const vis = id => BASES[base].includes(id) ? 'visible' : 'none';
 const map = new maplibregl.Map({
   // tilting is only allowed in 3D (set3d raises maxPitch), so a 2D view is always straight down
@@ -212,7 +211,7 @@ $('b3d').onclick = () => !is3d && set3d(true);
 
 function setBase(name) {
   if (!Object.hasOwn(BASES, name)) name = 'slope';
-  $('base').value = base = name; save(K_BASE, name);
+  $('base').value = base = name;
   const go = () => { for (const id of ['slope', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', vis(id)); };
   map.style?._loaded ? go() : map.once('styledata', go);
 }
