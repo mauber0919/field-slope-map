@@ -271,6 +271,8 @@ function viewBox() {
   return [Math.max(b.getWest(), 119.86), Math.max(b.getSouth(), 21.81), Math.min(b.getEast(), 122.06), Math.min(b.getNorth(), 25.44)];
 }
 const mb = n => !(n >= 1e6) ? '不到 1 MB' : Math.round(n / 1e6) + ' MB';
+// Real sizes ran from about half the estimate (coast, half sea) to 1.4 times it (city), so a range is shown
+const span = n => { const a = Math.max(1, Math.round(n * 0.5 / 1e6)), b = Math.round(n * 1.5 / 1e6); return b <= 1 ? '不到 1 MB' : a === b ? `約 ${a} MB` : `約 ${a} 到 ${b} MB`; };
 function km(b) {
   const h = (b[3] - b[1]) * 110.8, w = (b[2] - b[0]) * 111.32 * Math.cos((b[1] + b[3]) / 2 * Math.PI / 180);
   return `${w.toFixed(1)} × ${h.toFixed(1)} 公里`;
@@ -287,7 +289,7 @@ function showEstimate() {
   $('est').textContent = is3d ? '請先切回 2D，再選要下載的範圍。'
     : !ok ? '畫面中沒有坡度圖。'
     : !fits ? `目前畫面 ${km(b)}，範圍太大。請放大地圖再下載。`
-    : `下載目前畫面，約 ${mb(t.reduce((s, q) => s + q.size, 0))}` + (navigator.onLine ? '' : '（需要網路）');
+    : `下載目前畫面，${span(t.reduce((s, q) => s + q.size, 0))}` + (navigator.onLine ? '' : '（需要網路）');
 }
 // One tile, given up after 15 s so a stalled connection cannot hang the download
 async function fetchBuf(url, signal) {
@@ -449,6 +451,16 @@ function parseTrack(text) {
   }
   return out;
 }
+// Files from older Taiwanese software are often Big5, not UTF-8: follow the byte mark or the declared encoding,
+// and when a file is not valid UTF-8 read it as Big5
+function decode(u8) {
+  const as = (enc, fatal) => new TextDecoder(enc, { fatal }).decode(u8);
+  if (u8[0] === 0xff && u8[1] === 0xfe) return as('utf-16le');
+  if (u8[0] === 0xfe && u8[1] === 0xff) return as('utf-16be');
+  const said = /encoding\s*=\s*["']([\w-]+)/i.exec(String.fromCharCode(...u8.subarray(0, 200)))?.[1];
+  for (const enc of [said, 'utf-8']) { try { if (enc) return as(enc, true); } catch { /* unknown name or wrong bytes: try the next */ } }
+  return as('big5');
+}
 // A KMZ is a zip file holding a KML: find the first .kml in it and unpack that one
 async function kmlFromKmz(buf) {
   const v = new DataView(buf), u8 = new Uint8Array(buf);
@@ -462,9 +474,9 @@ async function kmlFromKmz(buf) {
     p += 46 + nameLen + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
     if (!/\.kml$/i.test(name) || /(^|\/)(__MACOSX\/|\._)/.test(name)) continue;       // skip the Mac's shadow copies
     const data = u8.subarray(at + 30 + v.getUint16(at + 26, true) + v.getUint16(at + 28, true)).subarray(0, size);
-    if (method === 0) return new TextDecoder().decode(data);
+    if (method === 0) return decode(data);
     if (method !== 8) throw new Error('zip');
-    return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    return decode(new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()));
   }
   throw new Error('empty');
 }
@@ -501,7 +513,7 @@ $('file').onchange = async e => {
     try {
       if (file.size > 30e6) throw new Error('big');
       const zip = new Uint8Array(await file.slice(0, 2).arrayBuffer()).join() === '80,75';   // starts with PK
-      const features = parseTrack(zip ? await kmlFromKmz(await file.arrayBuffer()) : await file.text());
+      const features = parseTrack(zip ? await kmlFromKmz(await file.arrayBuffer()) : decode(new Uint8Array(await file.arrayBuffer())));
       if (!features.length) throw new Error('empty');
       // nothing of it lies on this map: say so instead of jumping to an empty corner
       if (!touches(boundsOf(features), [118.5, 20.8, 123.5, 26.5])) { far.push(file.name); continue; }
