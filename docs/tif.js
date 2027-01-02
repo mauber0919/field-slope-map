@@ -45,7 +45,7 @@ async function openTiff(file) {
   const width = (await get(256))[0], height = (await get(257))[0], bits = await get(258, [1]), comp = (await get(259, [1]))[0];
   const photo = (await get(262, [1]))[0], spp = (await get(277, [1]))[0], planar = (await get(284, [1]))[0], pred = (await get(317, [1]))[0];
   const extra = await get(338, []), cmap = await get(320, null), jpeg = comp === 7;
-  if (bits.some(b => b !== 8) || planar !== 1 || ![1, 2, 3, 6].includes(photo) || (photo === 2 && spp < 3) || (photo === 6 && !jpeg) || (jpeg && spp !== 3)) throw new Error('kind');
+  if (bits.some(b => b !== 8) || planar !== 1 || ![1, 2, 3, 6].includes(photo) || (photo === 2 && spp < 3) || (photo === 6 && !jpeg) || (jpeg && spp !== 3 && spp !== 4)) throw new Error('kind');
   if (![1, 5, 7, 8, 32946].includes(comp)) throw new Error('compression');
   // JPEG blocks share one set of tables kept apart from them; each block becomes a small JPEG the browser can read
   const tables = jpeg && tags[347] ? Uint8Array.from(await get(347)) : null;
@@ -76,7 +76,18 @@ async function openTiff(file) {
   async function block(i) {
     if (kept.has(i)) { const v = kept.get(i); kept.delete(i); kept.set(i, v); return v; }
     const bw = tw, bh = tags[322] ? th : Math.min(th, height - i * th), raw = new Uint8Array(await file.slice(offs[i], offs[i] + lens[i]).arrayBuffer()), need = bw * bh * spp;
+    if (jpeg && (spp === 4 || self.TIF_OWN_JPEG) && photo === 2) {
+      // four bands (colour plus see-through): browsers cannot read such a JPEG, so it is decoded here
+      const r = jpgDecode([tables || new Uint8Array(0), raw]), out = new Uint8Array(bw * bh * 4), [R, G, B, A] = r.planes;
+      for (let y = 0, k = 0; y < bh; y++) for (let x = 0, s = y * r.stride; x < bw; x++, s++, k += 4) {
+        out[k] = R[s]; out[k + 1] = G[s]; out[k + 2] = B[s]; out[k + 3] = alpha >= 0 && A ? A[s] : 255;
+      }
+      kept.set(i, out);
+      if (kept.size > room) kept.delete(kept.keys().next().value);
+      return out;
+    }
     if (jpeg) {
+      if (spp !== 3) throw new Error('kind');
       // colours stored as plain RGB need a note saying so, or the browser reads them as YCbCr
       const note = photo === 2 ? Uint8Array.of(0xff, 0xee, 0, 14, 65, 100, 111, 98, 101, 0, 100, 0, 0, 0, 0, 0) : new Uint8Array(0);
       const bmp = await createImageBitmap(new Blob([Uint8Array.of(0xff, 0xd8), note, tables ? tables.subarray(2, tables.length - 2) : new Uint8Array(0),

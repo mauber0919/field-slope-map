@@ -574,7 +574,7 @@ async function importPack(file) {
   $('go').disabled = true; $('prog').hidden = false; $('bar').value = 0; $('progt').textContent = name; $('msg').textContent = '';
   navigator.storage?.persist?.();
   // converting a large picture takes minutes: keep the screen on, or the phone suspends the page half way
-  const awake = await navigator.wakeLock?.request('screen').catch(() => null);
+  const awake = navigator.wakeLock?.request('screen').catch(() => null);        // not waited for: on some browsers it never answers
   let first;
   try {
     const cache = await store(), url = (z, x, y) => `${PACK}${id}/${z}/${x}/${y}`;
@@ -585,7 +585,7 @@ async function importPack(file) {
     for (const p of old) await dropPack(p.id);
     return { id, name, box: made.box, kept };
   } catch (e) { await dropPack(id); throw e; }
-  finally { awake?.release().catch(() => {}); job = null; $('prog').hidden = true; showEstimate(); drawPacks(); }
+  finally { awake?.then(l => l?.release()).catch(() => {}); job = null; $('prog').hidden = true; showEstimate(); drawPacks(); }
 }
 async function drawPacks() {
   listPacks();
