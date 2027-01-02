@@ -62,3 +62,5 @@ progress { width:100%; height:14px; accent-color:var(--go); margin-top:12px; }
 #warn { position:fixed; left:10px; right:10px; top:40%; max-width:460px; margin:auto; background:var(--paper); border:2px solid var(--alert); border-radius:12px; padding:14px 16px; font-weight:600; box-shadow:0 2px 10px #0000004d; }
 /* phone held sideways: the result box moves beside the panels instead of over them */
 @media (max-height:500px) { #info { left:auto; right:calc(140px + env(safe-area-inset-right)); width:min(320px,45vw); bottom:calc(58px + env(safe-area-inset-bottom)); } }
+/* wide screens: the page opens at the right, above its button, instead of in the middle */
+@media (min-width:800px) { #sheet { left:auto; right:calc(10px + env(safe-area-inset-right)); margin:0; width:440px; max-width:none; bottom:calc(10px + env(safe-area-inset-bottom)); border-radius:16px; max-height:calc(100% - 120px); } }
