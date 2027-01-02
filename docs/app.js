@@ -258,7 +258,12 @@ function setBase(name) {
   const go = () => { for (const id of ['slope', 'pack', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', vis(id)); };
   map.style?._loaded ? go() : map.once('styledata', go);
 }
-$('base').onchange = e => setBase(e.target.value);
+$('base').onchange = e => {
+  setBase(e.target.value);
+  // choosing an imported map while it is out of sight, or too small to make out, goes to it; otherwise the view stays for comparing
+  const p = packs().find(q => 'pack:' + q.id === base), v = map.getBounds();
+  if (p && (!touches(p.box, [v.getWest(), v.getSouth(), v.getEast(), v.getNorth()]) || map.getZoom() < p.z[0])) map.fitBounds(p.box, { padding: 30 });
+};
 $('base').value = base;
 
 let pin, tapNo = 0;
