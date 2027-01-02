@@ -15,7 +15,8 @@ const URLS = { slope: (z, x, y) => `${SLOPE}${z}/${x}/${y}.png`, geo: (z, x, y) 
 const DAYS = 30;               // a saved area older than this is marked in the list
 // The layer list, top first, in an order the owner fixed. The geology map is half see-through so the slope map shows under it;
 // the others are solid, so a ticked one hides those under it. Imported pictures always lie above all of these.
-const LAYERS = [['geo', '地質圖'], ['slope', '坡度圖'], ['photo', '正射影像'], ['emap', '電子地圖']];
+// The general map is not in the list: it is the ground under everything, seen wherever nothing ticked covers it.
+const LAYERS = [['geo', '地質圖'], ['slope', '坡度圖'], ['photo', '正射影像']];
 const SLOPE_BOX = [119.86, 21.81, 122.06, 25.44];
 // z15 is 4.4 m per pixel, finer than the 6 m source. z8-9 are a handful of tiles
 // that keep the wider surroundings visible when zoomed out without network.
@@ -244,7 +245,9 @@ map.getCanvas().addEventListener('mousedown', e => {
 function showLayers() {
   const v = map.getBounds(), slopeFull = map.getZoom() >= 7 && v.getWest() >= SLOPE_BOX[0] && v.getSouth() >= SLOPE_BOX[1] && v.getEast() <= SLOPE_BOX[2] && v.getNorth() <= SLOPE_BOX[3];
   shown = [];
-  for (const [id] of LAYERS) if (on.has(id)) { shown.push(id); if (id === 'photo' || id === 'emap' || (id === 'slope' && slopeFull)) break; }
+  let covered = false;
+  for (const [id] of LAYERS) if (on.has(id)) { shown.push(id); if (id === 'photo' || (id === 'slope' && slopeFull)) { covered = true; break; } }
+  if (!covered) shown.push('emap');
   for (const id of ['slope', 'photo', 'geo', 'emap']) if (map.getLayoutProperty(id, 'visibility') !== vis(id)) map.setLayoutProperty(id, 'visibility', vis(id));
 }
 // each imported picture is a layer of its own, the newest on top
