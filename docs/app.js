@@ -181,14 +181,16 @@ const map = new maplibregl.Map({
       { id: 'photo', type: 'raster', source: 'photo', layout: { visibility: vis('photo') } },
       { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: vis('slope') } },
       { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: vis('geo') }, paint: { 'raster-opacity': 0.5 } },
-      { id: 'saved', type: 'line', source: 'saved', paint: { 'line-color': '#d9480f', 'line-width': 3 } },
+      // line colours are from a set that people with colour-blindness can tell apart (Okabe-Ito), each on a white edge so it stands out on any map
+      { id: 'saved-edge', type: 'line', source: 'saved', paint: { 'line-color': '#fff', 'line-width': 6 } },
+      { id: 'saved', type: 'line', source: 'saved', paint: { 'line-color': '#d55e00', 'line-width': 3 } },
       // imported tracks: in 3D MapLibre lays these on the terrain surface by itself
       { id: 'track-edge', type: 'line', source: 'track', filter: ['==', ['geometry-type'], 'LineString'],
         layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#fff', 'line-width': 7 } },
       { id: 'track', type: 'line', source: 'track', filter: ['==', ['geometry-type'], 'LineString'],
-        layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#1864ab', 'line-width': 4 } },
+        layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#0072b2', 'line-width': 4 } },
       { id: 'track-pt', type: 'circle', source: 'track', filter: ['==', ['geometry-type'], 'Point'],
-        paint: { 'circle-radius': 7, 'circle-color': '#1864ab', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } }
+        paint: { 'circle-radius': 7, 'circle-color': '#0072b2', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } }
     ]
   }
 });
@@ -259,12 +261,12 @@ function showPacks() {
     const id = 'pack:' + p.id;
     if (!drawn.has(id)) {
       map.addSource(id, { type: 'raster', tiles: [`pack://${p.id}/{z}/{x}/{y}`], tileSize: 256, minzoom: p.z[0], maxzoom: p.z[1], bounds: p.box });
-      map.addLayer({ id, type: 'raster', source: id, layout: { visibility: 'none' } }, 'saved');
+      map.addLayer({ id, type: 'raster', source: id, layout: { visibility: 'none' } }, 'saved-edge');
       drawn.add(id);
     }
     const want = on.has(id) ? 'visible' : 'none';
     if (map.getLayoutProperty(id, 'visibility') !== want) map.setLayoutProperty(id, 'visibility', want);
-    map.moveLayer(id, 'saved');               // in stored order, so the last one ends on top
+    map.moveLayer(id, 'saved-edge');               // in stored order, so the last one ends on top
   }
 }
 // move an imported picture one place up or down the list; the order is kept for later visits
@@ -306,7 +308,7 @@ $('blay').onclick = () => { const open = $('lay').hidden; $('lay').hidden = !ope
 let pin, tapNo = 0;
 map.on('click', async e => {
   const my = ++tapNo, { lng, lat } = e.lngLat, [E, N] = twd97(lng, lat);
-  pin ||= new maplibregl.Marker({ color: '#d9480f' });
+  pin ||= new maplibregl.Marker({ color: '#d55e00' });
   pin.setLngLat(e.lngLat).addTo(map);
   // a tap on or near an imported point or line also shows its name
   const near = e.point ? map.queryRenderedFeatures([[e.point.x - 14, e.point.y - 14], [e.point.x + 14, e.point.y + 14]], { layers: ['track-pt', 'track'] }) : [];
