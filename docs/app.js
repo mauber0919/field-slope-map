@@ -3,7 +3,9 @@ const SLOPE = 'https://landslide.geologycloud.tw/jlwmts/jetlink/Slp20/GoogleMaps
 const GEO = SLOPE.replace('Slp20', 'gm50000');   // 1:50,000 geology
 const DEM = new URL('dem/', location.href).href;
 // This site shares its address with the owner's other GitHub Pages sites, so stored names carry a prefix
-const CACHE = 'fsm-tiles-v1', K_VIEW = 'fsm.view', K_AREAS = 'fsm.areas';
+const CACHE = 'fsm-tiles-v1', K_VIEW = 'fsm.view', K_AREAS = 'fsm.areas', K_PACKS = 'fsm.packs';
+// tiles cut from a map picture (GeoTIFF) imported on this device are stored under this made-up address
+const PACK = new URL('pack/', location.href).href;
 // National Land Surveying and Mapping Center: general map with contours, orthophoto, and a transparent label layer
 // (its addresses put the row before the column)
 const nlsc = n => (z, x, y) => `https://wmts.nlsc.gov.tw/wmts/${n}/default/GoogleMapsCompatible/${z}/${y}/${x}`;
@@ -96,6 +98,29 @@ async function tileOrCoarser(kind, key, minz, isDem, signal) {
 }
 for (const kind of ['slope', 'geo', 'emap', 'photo', 'label']) maplibregl.addProtocol(kind, async (p, ac) =>
   ({ data: await tileOrCoarser(kind, p.url.slice(kind.length + 3), SLOPE_Z[0], false, ac.signal) }));
+// Imported map pictures: the newest one that has the tile wins; past its finest level the tile is enlarged
+const packs = () => { const a = load(K_PACKS, []); return Array.isArray(a) ? a.filter(p => p && okBox(p.box) && Array.isArray(p.z)) : []; };
+let clearTile;
+const blankTile = () => (clearTile ||= new Promise(done => {
+  const c = document.createElement('canvas'); c.width = c.height = 256; c.toBlob(b => done(b.arrayBuffer()), 'image/png');
+})).then(b => b.slice(0));
+maplibregl.addProtocol('pack', async p => {
+  const [z, x, y] = p.url.slice(7).split('?')[0].split('/').map(Number), cache = await store().catch(() => null);
+  for (const k of cache ? packs().reverse() : []) {
+    if (z < k.z[0]) continue;
+    const up = Math.max(0, z - k.z[1]), n = 2 ** up, zz = z - up, xx = Math.floor(x / n), yy = Math.floor(y / n);
+    if (tx(k.box[2], zz) < xx || tx(k.box[0], zz) >= xx + 1 || ty(k.box[1], zz) < yy || ty(k.box[3], zz) >= yy + 1) continue;
+    const hit = await cache.match(`${PACK}${k.id}/${zz}/${xx}/${yy}`);
+    if (!hit) continue;
+    if (!up) return { data: await hit.arrayBuffer() };
+    const img = await createImageBitmap(await hit.blob()), c = document.createElement('canvas'), s = 256 / n;
+    c.width = c.height = 256;
+    const g = c.getContext('2d'); g.imageSmoothingEnabled = false;
+    g.drawImage(img, x % n * s, y % n * s, s, s, 0, 0, 256, 256);
+    return { data: await new Promise(r => c.toBlob(b => r(b.arrayBuffer()), 'image/png')) };
+  }
+  return { data: await blankTile() };
+});
 maplibregl.addProtocol('dem', async (p, ac) => {
   const k = p.url.slice(6);
   await ready;
@@ -136,7 +161,8 @@ const start = seen && Array.isArray(seen.c) && seen.c.length === 2 && seen.c[0] 
   ? seen : { c: [121.0, 23.7], z: 7.5 };
 // Every visit starts on the slope map (the owner's choice); the menu only changes it for this visit
 let base = 'slope';
-const vis = id => BASES[base].includes(id) ? 'visible' : 'none';
+// an imported map picture takes the place of the slope map where it has data, so it shows whenever the slope map does
+const vis = id => BASES[base].includes(id === 'pack' ? 'slope' : id) ? 'visible' : 'none';
 const map = new maplibregl.Map({
   aroundCenter: false,       // dragging sideways turns the same way wherever the pointer is, as in desktop GIS
   // tilting is only allowed in 3D (set3d raises maxPitch), so a 2D view is always straight down
@@ -153,6 +179,7 @@ const map = new maplibregl.Map({
       emap: { type: 'raster', tiles: ['emap://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '電子地圖：內政部國土測繪中心' },
       photo: { type: 'raster', tiles: ['photo://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '正射影像：內政部國土測繪中心' },
       label: { type: 'raster', tiles: ['label://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19 },
+      pack: { type: 'raster', tiles: ['pack://{z}/{x}/{y}'], tileSize: 256, minzoom: 8, maxzoom: 19 },
       dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 13, encoding: 'terrarium', attribution: '地形：內政部 20m DEM' },
       gap: { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [GAP] } } },
       saved: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
@@ -161,6 +188,7 @@ const map = new maplibregl.Map({
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#dfe9f3' } },
       { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: vis('slope') } },
+      { id: 'pack', type: 'raster', source: 'pack', layout: { visibility: vis('pack') } },
       { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: vis('geo') }, paint: { 'raster-opacity': 0.5 } },
       { id: 'emap', type: 'raster', source: 'emap', layout: { visibility: vis('emap') }, paint: { 'raster-opacity': 0.5 } },
       { id: 'photo', type: 'raster', source: 'photo', layout: { visibility: vis('photo') } },
@@ -226,7 +254,7 @@ map.getCanvas().addEventListener('mousedown', e => {
 function setBase(name) {
   if (!Object.hasOwn(BASES, name)) name = 'slope';
   $('base').value = base = name;
-  const go = () => { for (const id of ['slope', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', vis(id)); };
+  const go = () => { for (const id of ['slope', 'pack', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', vis(id)); };
   map.style?._loaded ? go() : map.once('styledata', go);
 }
 $('base').onchange = e => setBase(e.target.value);
@@ -518,14 +546,67 @@ function drawTracks() {
   }));
   if (!tracks.length) $('tlist').innerHTML = '<li>還沒有匯入軌跡。</li>';
 }
+/* ---------- imported map pictures (GeoTIFF) ---------- */
+async function dropPack(id) {
+  const c = await store().catch(() => null);
+  for (const k of c ? await c.keys() : []) if (k.url.startsWith(`${PACK}${id}/`)) await c.delete(k);
+}
+const showPacks = () => map.getSource('pack')?.setTiles([`pack://{z}/{x}/{y}?${Date.now()}`]);     // a new address makes the map ask again
+async function importPack(file) {
+  if (job) throw new Error('busy');
+  const ac = new AbortController(); job = ac;
+  const id = Date.now().toString(36), name = file.name.replace(/\.[^.]+$/, '').slice(0, 60);
+  $('info').hidden = true; pin?.remove(); $('sheet').hidden = false;
+  if (!history.state?.sheet) history.pushState({ sheet: 1 }, '');
+  $('go').disabled = true; $('prog').hidden = false; $('bar').value = 0; $('progt').textContent = name; $('msg').textContent = '';
+  navigator.storage?.persist?.();
+  try {
+    const cache = await store(), url = (z, x, y) => `${PACK}${id}/${z}/${x}/${y}`;
+    const made = await tiffToTiles(file, twd97, (z, x, y, b) => cache.put(url(z, x, y), new Response(b)),
+      async (z, x, y) => { const h = await cache.match(url(z, x, y)); return h ? h.blob() : null; }, v => { $('bar').value = v; }, ac.signal);
+    const old = packs().filter(p => p.name === name);             // a file imported again replaces its earlier copy
+    const kept = save(K_PACKS, [...packs().filter(p => p.name !== name), { id, name, ...made, at: Date.now() }]);
+    for (const p of old) await dropPack(p.id);
+    return { name, box: made.box, kept };
+  } catch (e) { await dropPack(id); throw e; }
+  finally { job = null; $('prog').hidden = true; showEstimate(); drawPacks(); showPacks(); }
+}
+function drawPacks() {
+  $('plist').replaceChildren(...packs().map(p => {
+    const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
+    const btn = (text, fn) => { const b = Object.assign(document.createElement('button'), { textContent: text, className: 'quiet' }); b.onclick = fn; return b; };
+    d.textContent = p.name; s.textContent = `${km(p.box)}，${mb(p.bytes)}，${new Date(p.at).toLocaleDateString('zh-TW')}`; d.append(s);
+    li.append(d, btn('前往', () => { closeSheet(); map.fitBounds(p.box, { padding: 30 }); }),
+      btn('刪除', async () => {
+        if (job) { $('msg').textContent = '處理中，請稍後再刪除。'; return; }
+        if (!confirm(`移除「${p.name}」？`)) return;
+        save(K_PACKS, packs().filter(q => q.id !== p.id)); drawPacks(); showPacks(); await dropPack(p.id);
+      }));
+    return li;
+  }));
+  if (!packs().length) $('plist').innerHTML = '<li>還沒有匯入圖資。</li>';
+}
+const PACK_ERR = { bigtiff: '檔案超過 4 GB 的格式（BigTIFF）不支援', kind: '只支援 8 位元的彩色或灰階 TIF，匯出時請勾選 Use Renderer', compression: '壓縮方式不支援，請改用 LZW 或不壓縮',
+  'no position': '檔案裡沒有坐標資訊', crs: '坐標系統不支援，請用 TWD97（TWD_1997_TM_Taiwan）匯出', twd67: '坐標是 TWD67，請改用 TWD97 匯出', far: '不在臺灣範圍內',
+  stopped: '已取消', busy: '正在下載或轉換，請等它完成' };
 $('btrk').onclick = () => $('file').click();
 $('file').onchange = async e => {
   const say = t => { pin?.remove(); $('infot').textContent = t; $('info').hidden = false; };
-  let added = [], bad = [], far = [], kept = true;
+  let added = [], bad = [], far = [], kept = true, maps = [], notes = [];
   for (const file of e.target.files) {
     try {
+      const sig = new Uint8Array(await file.slice(0, 4).arrayBuffer()).join();
+      if (/^(73,73,4[23],0|77,77,0,4[23])$/.test(sig)) {           // a TIFF: a map picture, not a track
+        try {
+          const m = await importPack(file); maps.push(m);
+          if (!m.kept) notes.push('手機儲存空間不足，這次匯入的圖資在重新開啟後不會出現在清單。');
+        } catch (err) {
+          notes.push(`「${file.name}」${PACK_ERR[err.message] || (err.name === 'QuotaExceededError' ? '存不下，手機空間不足' : '讀取失敗')}。`);
+        }
+        continue;
+      }
       if (file.size > 30e6) throw new Error('big');
-      const zip = new Uint8Array(await file.slice(0, 2).arrayBuffer()).join() === '80,75';   // starts with PK
+      const zip = sig.startsWith('80,75');   // starts with PK
       const features = parseTrack(zip ? await kmlFromKmz(await file.arrayBuffer()) : decode(new Uint8Array(await file.arrayBuffer())));
       if (!features.length) throw new Error('empty');
       // nothing of it lies on this map: say so instead of jumping to an empty corner
@@ -539,13 +620,15 @@ $('file').onchange = async e => {
     tracks = [...tracks.filter(t => !again.has(t.name)), ...added]; kept = save(K_TRACKS, tracks); drawTracks();
     map.fitBounds(boundsOf(added.flatMap(t => t.features)), { padding: 50, maxZoom: 15 });
   }
+  if (maps.length) { closeSheet(); map.fitBounds(frame(maps.map(m => m.box)), { padding: 30 }); }
   const n = added.flatMap(t => t.features), lines = n.filter(f => f.geometry.type === 'LineString').length;
-  say((added.length ? `已匯入 ${lines} 條路線、${n.length - lines} 個點。` : '')
+  say((maps.length ? `已匯入圖資「${maps.map(m => m.name).join('」「')}」。` : '') + notes.join('')
+    + (added.length ? `已匯入 ${lines} 條路線、${n.length - lines} 個點。` : '')
     + (kept ? '' : '手機儲存空間不足，這次匯入的軌跡在重新開啟後會消失。')
     + (far.length ? `「${far.join('」「')}」不在臺灣範圍內。` : '')
     + (bad.length ? `讀不到「${bad.join('」「')}」。請確認是 GPX、KML 或 KMZ 檔。` : ''));
 };
-drawTracks();
+drawTracks(); drawPacks();
 
 /* ---------- start ---------- */
 const net = () => { $('net').textContent = navigator.onLine ? '' : '離線'; if (!$('sheet').hidden) showEstimate(); };

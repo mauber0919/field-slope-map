@@ -1,7 +1,7 @@
 // Keeps the app itself available offline. Map tiles are handled in app.js.
-const SHELL = 'fsm-shell-v30';
+const SHELL = 'fsm-shell-v31';
 const CDN = 'https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.0/dist/';
-const OWN = ['./', 'app.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'dem/index.json'];
+const OWN = ['./', 'app.js', 'tif.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'dem/index.json'];
 const ROOT = new URL('./', location.href).href;
 
 // 'reload' and 'no-cache' go past the browser's own copy, so a new version is picked up right after it is published

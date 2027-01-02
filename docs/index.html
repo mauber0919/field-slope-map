@@ -41,7 +41,7 @@
 </div>
 
 <div id="bottom">
-  <button id="btrk" class="quiet">匯入軌跡</button><input id="file" type="file" multiple hidden>
+  <button id="btrk" class="quiet">匯入</button><input id="file" type="file" multiple hidden>
   <button id="bdl">離線地圖</button>
 </div>
 
@@ -60,6 +60,8 @@
   <h3>已下載</h3>
   <ul id="list"></ul>
   <button id="old" class="quiet" hidden>刪除超過 30 天的範圍</button>
+  <h3>匯入的圖資（TIF）</h3>
+  <ul id="plist"></ul>
   <h3>匯入的軌跡（GPX、KML、KMZ）</h3>
   <ul id="tlist"></ul>
   <p class="small">iPhone 請先用 Safari 的「分享 → 加入主畫面」，再從主畫面開啟並下載。Safari 和主畫面的下載內容不共用。</p>
@@ -68,6 +70,7 @@
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.0/dist/maplibre-gl.js" crossorigin="anonymous"></script>
+<script src="tif.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
