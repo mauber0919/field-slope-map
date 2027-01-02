@@ -13,9 +13,10 @@ const nlsc = n => (z, x, y) => `https://wmts.nlsc.gov.tw/wmts/${n}/default/Googl
 const URLS = { slope: (z, x, y) => `${SLOPE}${z}/${x}/${y}.png`, geo: (z, x, y) => `${GEO}${z}/${x}/${y}.png`,
   dem: (z, x, y) => `${DEM}${z}/${x}/${y}.webp`, emap: nlsc('EMAP5'), photo: nlsc('PHOTO2'), label: nlsc('EMAP2') };
 const DAYS = 30;               // a saved area older than this is marked in the list
-// which layers each choice in the menu shows
-// geology and the general map are drawn half transparent over the slope map; the orthophoto is shown on its own
-const BASES = { slope: ['slope'], geo: ['slope', 'geo'], emap: ['slope', 'emap'], photo: ['photo', 'label'] };
+// The layer list, top first. Every layer is drawn solid, so a ticked layer hides the ones under it (the owner's choice).
+// Imported pictures always lie above all of these.
+const LAYERS = [['slope', '坡度圖'], ['photo', '正射影像'], ['geo', '地質圖'], ['emap', '電子地圖']];
+const SLOPE_BOX = [119.86, 21.81, 122.06, 25.44];
 // z15 is 4.4 m per pixel, finer than the 6 m source. z8-9 are a handful of tiles
 // that keep the wider surroundings visible when zoomed out without network.
 const SLOPE_Z = [8, 15];
@@ -105,21 +106,9 @@ const blankTile = () => (clearTile ||= new Promise(done => {
   const c = document.createElement('canvas'); c.width = c.height = 256; c.toBlob(b => done(b.arrayBuffer()), 'image/png');
 })).then(b => b.slice(0));
 maplibregl.addProtocol('pack', async p => {
-  const [z, x, y] = p.url.slice(7).split('?')[0].split('/').map(Number), cache = await store().catch(() => null);
-  for (const k of cache ? packs().filter(q => 'pack:' + q.id === base) : []) {
-    if (z < k.z[0]) continue;
-    const up = Math.max(0, z - k.z[1]), n = 2 ** up, zz = z - up, xx = Math.floor(x / n), yy = Math.floor(y / n);
-    if (tx(k.box[2], zz) < xx || tx(k.box[0], zz) >= xx + 1 || ty(k.box[1], zz) < yy || ty(k.box[3], zz) >= yy + 1) continue;
-    const hit = await cache.match(`${PACK}${k.id}/${zz}/${xx}/${yy}`);
-    if (!hit) continue;
-    if (!up) return { data: await hit.arrayBuffer() };
-    const img = await createImageBitmap(await hit.blob()), c = document.createElement('canvas'), s = 256 / n;
-    c.width = c.height = 256;
-    const g = c.getContext('2d'); g.imageSmoothingEnabled = false;
-    g.drawImage(img, x % n * s, y % n * s, s, s, 0, 0, 256, 256);
-    return { data: await new Promise(r => c.toBlob(b => r(b.arrayBuffer()), 'image/png')) };
-  }
-  return { data: await blankTile() };
+  const [id, z, x, y] = p.url.slice(7).split('/'), cache = await store().catch(() => null);
+  const hit = cache && await cache.match(`${PACK}${id}/${z}/${x}/${y}`);
+  return { data: hit ? await hit.arrayBuffer() : await blankTile() };
 });
 maplibregl.addProtocol('dem', async (p, ac) => {
   const k = p.url.slice(6);
@@ -159,10 +148,11 @@ async function elevation(lon, lat) {
 const seen = load(K_VIEW, null);
 const start = seen && Array.isArray(seen.c) && seen.c.length === 2 && seen.c[0] >= 118.5 && seen.c[0] <= 123.5 && seen.c[1] >= 20.8 && seen.c[1] <= 26.5 && seen.z >= 6 && seen.z <= 18
   ? seen : { c: [121.0, 23.7], z: 7.5 };
-// Every visit starts on the slope map (the owner's choice); the menu only changes it for this visit
-let base = 'slope';
-// an imported map picture is its own choice in the menu, drawn over the slope map so the surroundings stay visible
-const vis = id => (base.startsWith('pack:') ? ['slope', 'pack'] : BASES[base]).includes(id) ? 'visible' : 'none';
+// Every visit starts with only the slope map ticked (the owner's choice); ticks last for this visit.
+// Imported pictures are in here as 'pack:<id>'.
+const on = new Set(['slope']);
+let shown = ['slope'], gone = new Set();
+const vis = id => shown.includes(id === 'label' ? 'photo' : id) ? 'visible' : 'none';
 const map = new maplibregl.Map({
   aroundCenter: false,       // dragging sideways turns the same way wherever the pointer is, as in desktop GIS
   // tilting is only allowed in 3D (set3d raises maxPitch), so a 2D view is always straight down
@@ -173,13 +163,12 @@ const map = new maplibregl.Map({
     version: 8,
     sources: {
       slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1],
-        bounds: [119.86, 21.81, 122.06, 25.44], attribution: '坡度圖：地礦中心山崩雲' },
-      geo: { type: 'raster', tiles: ['geo://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1], bounds: [119.86, 21.81, 122.06, 25.44],
+        bounds: SLOPE_BOX, attribution: '坡度圖：地礦中心山崩雲' },
+      geo: { type: 'raster', tiles: ['geo://{z}/{x}/{y}'], tileSize: 256, minzoom: 7, maxzoom: SLOPE_Z[1], bounds: SLOPE_BOX,
         attribution: '地質圖：地礦中心山崩雲' },
       emap: { type: 'raster', tiles: ['emap://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '電子地圖：內政部國土測繪中心' },
       photo: { type: 'raster', tiles: ['photo://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '正射影像：內政部國土測繪中心' },
       label: { type: 'raster', tiles: ['label://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19 },
-      pack: { type: 'raster', tiles: ['pack://{z}/{x}/{y}'], tileSize: 256, minzoom: 8, maxzoom: 21 },
       dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 13, encoding: 'terrarium', attribution: '地形：內政部 20m DEM' },
       gap: { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [GAP] } } },
       saved: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
@@ -187,12 +176,12 @@ const map = new maplibregl.Map({
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#dfe9f3' } },
-      { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: vis('slope') } },
-      { id: 'pack', type: 'raster', source: 'pack', layout: { visibility: vis('pack') } },
-      { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: vis('geo') }, paint: { 'raster-opacity': 0.5 } },
-      { id: 'emap', type: 'raster', source: 'emap', layout: { visibility: vis('emap') }, paint: { 'raster-opacity': 0.5 } },
+      // bottom to top, the reverse of the list; imported pictures are added just under 'saved' as they come
+      { id: 'emap', type: 'raster', source: 'emap', layout: { visibility: vis('emap') } },
+      { id: 'geo', type: 'raster', source: 'geo', layout: { visibility: vis('geo') } },
       { id: 'photo', type: 'raster', source: 'photo', layout: { visibility: vis('photo') } },
       { id: 'label', type: 'raster', source: 'label', layout: { visibility: vis('label') } },
+      { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: vis('slope') } },
       { id: 'saved', type: 'line', source: 'saved', paint: { 'line-color': '#d9480f', 'line-width': 3 } },
       // imported tracks: in 3D MapLibre lays these on the terrain surface by itself
       { id: 'track-edge', type: 'line', source: 'track', filter: ['==', ['geometry-type'], 'LineString'],
@@ -213,6 +202,7 @@ map.addControl(new maplibregl.ScaleControl({ maxWidth: 110 }), 'bottom-left');
 map.on('moveend', () => {
   const c = map.getCenter();
   save(K_VIEW, { c: [c.lng, c.lat], z: map.getZoom() });
+  showLayers();
   if (!$('sheet').hidden) showEstimate();
 });
 
@@ -251,20 +241,46 @@ map.getCanvas().addEventListener('mousedown', e => {
   addEventListener('mousemove', move); addEventListener('mouseup', up);
 });
 
-function setBase(name) {
-  if (!Object.hasOwn(BASES, name) && !packs().some(p => 'pack:' + p.id === name)) name = 'slope';
-  $('base').value = base = name;
-  if (name.startsWith('pack:')) showPacks();
-  const go = () => { for (const id of ['slope', 'pack', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', vis(id)); };
-  map.style?._loaded ? go() : map.once('styledata', go);
+// A ticked layer that lies wholly under another ticked one is neither fetched nor drawn.
+// The orthophoto and the general map cover everything; the slope map only its own area from zoom 7; the geology map has gaps.
+function showLayers() {
+  const v = map.getBounds(), slopeFull = map.getZoom() >= 7 && v.getWest() >= SLOPE_BOX[0] && v.getSouth() >= SLOPE_BOX[1] && v.getEast() <= SLOPE_BOX[2] && v.getNorth() <= SLOPE_BOX[3];
+  shown = [];
+  for (const [id] of LAYERS) if (on.has(id)) { shown.push(id); if (id === 'photo' || id === 'emap' || (id === 'slope' && slopeFull)) break; }
+  for (const id of ['slope', 'photo', 'label', 'geo', 'emap']) if (map.getLayoutProperty(id, 'visibility') !== vis(id)) map.setLayoutProperty(id, 'visibility', vis(id));
 }
-$('base').onchange = e => {
-  setBase(e.target.value);
-  // choosing an imported map while it is out of sight, or too small to make out, goes to it; otherwise the view stays for comparing
-  const p = packs().find(q => 'pack:' + q.id === base), v = map.getBounds();
-  if (p && (!touches(p.box, [v.getWest(), v.getSouth(), v.getEast(), v.getNorth()]) || map.getZoom() < p.z[0])) map.fitBounds(p.box, { padding: 30 });
-};
-$('base').value = base;
+// each imported picture is a layer of its own, the newest on top
+const drawn = new Set();
+function showPacks() {
+  const want = packs().filter(p => !gone.has(p.id));
+  for (const id of [...drawn]) if (!want.some(p => 'pack:' + p.id === id)) { map.removeLayer(id); map.removeSource(id); drawn.delete(id); on.delete(id); }
+  for (const p of want) {
+    const id = 'pack:' + p.id;
+    if (!drawn.has(id)) {
+      map.addSource(id, { type: 'raster', tiles: [`pack://${p.id}/{z}/{x}/{y}`], tileSize: 256, minzoom: p.z[0], maxzoom: p.z[1], bounds: p.box });
+      map.addLayer({ id, type: 'raster', source: id, layout: { visibility: 'none' } }, 'saved');
+      drawn.add(id);
+    }
+    const want = on.has(id) ? 'visible' : 'none';
+    if (map.getLayoutProperty(id, 'visibility') !== want) map.setLayoutProperty(id, 'visibility', want);
+  }
+}
+function apply() {
+  const go = () => { showLayers(); showPacks(); };
+  map.style?._loaded ? go() : map.once('styledata', go);
+  $('lay').replaceChildren(...[...packs().filter(p => !gone.has(p.id)).reverse().map(p => ['pack:' + p.id, p.name, p]), ...LAYERS].map(([id, name, p]) => {
+    const l = document.createElement('label'), c = Object.assign(document.createElement('input'), { type: 'checkbox', checked: on.has(id) }), s = document.createElement('span');
+    s.textContent = name;
+    c.onchange = () => {
+      c.checked ? on.add(id) : on.delete(id); go();
+      // ticking an imported picture while it is out of sight, or too small to make out, goes to it; otherwise the view stays for comparing
+      const v = map.getBounds();
+      if (p && c.checked && (!touches(p.box, [v.getWest(), v.getSouth(), v.getEast(), v.getNorth()]) || map.getZoom() < p.z[0])) map.fitBounds(p.box, { padding: 30 });
+    };
+    l.append(c, s); return l;
+  }));
+}
+$('blay').onclick = () => { const open = $('lay').hidden; $('lay').hidden = !open; $('blay').setAttribute('aria-expanded', open); };
 
 let pin, tapNo = 0;
 map.on('click', async e => {
@@ -557,14 +573,6 @@ async function dropPack(id) {
   const c = await store().catch(() => null);
   for (const k of c ? await c.keys() : []) if (k.url.startsWith(`${PACK}${id}/`)) await c.delete(k);
 }
-const showPacks = () => map.getSource('pack')?.setTiles([`pack://{z}/{x}/{y}?${Date.now()}`]);     // a new address makes the map ask again
-// every imported picture is one more choice in the menu, under its file name
-function listPacks(gone = new Set()) {
-  for (const o of [...$('base').options]) if (o.value.startsWith('pack:')) o.remove();
-  for (const p of packs()) if (!gone.has(p.id)) $('base').add(new Option(p.name, 'pack:' + p.id));
-  if (gone.has(base.slice(5))) setBase('slope');
-  $('base').value = base;
-}
 async function importPack(file) {
   if (job) throw new Error('busy');
   const ac = new AbortController(); job = ac;
@@ -588,21 +596,21 @@ async function importPack(file) {
   finally { awake?.then(l => l?.release()).catch(() => {}); job = null; $('prog').hidden = true; showEstimate(); drawPacks(); }
 }
 async function drawPacks() {
-  listPacks();
+  apply();
   // phones clear stored pictures when short of space; say so instead of showing an empty map
-  const cache = await store().catch(() => null), gone = new Set();
-  for (const p of cache ? packs() : []) if (p.k && !await cache.match(p.k)) gone.add(p.id);
-  if (gone.size) listPacks(gone);
+  const cache = await store().catch(() => null), lost = new Set();
+  for (const p of cache ? packs() : []) if (p.k && !await cache.match(p.k)) lost.add(p.id);
+  gone = lost;
+  if (gone.size) apply();
   $('plist').replaceChildren(...packs().map(p => {
     const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
     const btn = (text, fn) => { const b = Object.assign(document.createElement('button'), { textContent: text, className: 'quiet' }); b.onclick = fn; return b; };
     d.textContent = p.name; s.textContent = `${km(p.box)}，${mb(p.bytes)}，${new Date(p.at).toLocaleDateString('zh-TW')}` + (gone.has(p.id) ? '，圖檔已被手機清除' : ''); d.append(s);
-    li.append(d, ...(gone.has(p.id) ? [] : [btn('前往', () => { closeSheet(); setBase('pack:' + p.id); map.fitBounds(p.box, { padding: 30 }); })]),
+    li.append(d, ...(gone.has(p.id) ? [] : [btn('前往', () => { closeSheet(); on.add('pack:' + p.id); apply(); map.fitBounds(p.box, { padding: 30 }); })]),
       btn('刪除', async () => {
         if (job) { $('msg').textContent = '處理中，請稍後再刪除。'; return; }
         if (!confirm(`移除「${p.name}」？`)) return;
         save(K_PACKS, packs().filter(q => q.id !== p.id));
-        if (base === 'pack:' + p.id) setBase('slope');
         drawPacks(); await dropPack(p.id);
       }));
     return li;
@@ -643,7 +651,7 @@ $('file').onchange = async e => {
     tracks = [...tracks.filter(t => !again.has(t.name)), ...added]; kept = save(K_TRACKS, tracks); drawTracks();
     map.fitBounds(boundsOf(added.flatMap(t => t.features)), { padding: 50, maxZoom: 15 });
   }
-  if (maps.length) { const m = maps[maps.length - 1]; closeSheet(); setBase('pack:' + m.id); map.fitBounds(m.box, { padding: 30 }); }
+  if (maps.length) { closeSheet(); for (const m of maps) on.add('pack:' + m.id); apply(); map.fitBounds(maps[maps.length - 1].box, { padding: 30 }); }
   const n = added.flatMap(t => t.features), lines = n.filter(f => f.geometry.type === 'LineString').length;
   say((maps.length ? `已匯入圖資「${maps.map(m => m.name).join('」「')}」。` : '') + notes.join('')
     + (added.length ? `已匯入 ${lines} 條路線、${n.length - lines} 個點。` : '')
