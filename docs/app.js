@@ -272,7 +272,10 @@ function movePack(id, up) {
   const all = packs(), i = all.findIndex(p => p.id === id), j = i + (up ? 1 : -1);      // the list shows the last one first
   if (i < 0 || j < 0 || j >= all.length) return;
   [all[i], all[j]] = [all[j], all[i]];
-  save(K_PACKS, all); apply();
+  save(K_PACKS, all); drawPacks();
+  // the list was redrawn: put the keyboard back on this picture's arrow (the other one if this is now at the end)
+  const row = [...$('lay').children].find(l => l.dataset.id === id), bs = row ? [...row.querySelectorAll('button')] : [];
+  (bs[up ? 0 : 1]?.disabled ? bs[up ? 1 : 0] : bs[up ? 0 : 1])?.focus();
 }
 function apply() {
   const go = () => { showLayers(); showPacks(); };
@@ -280,7 +283,7 @@ function apply() {
   const list = packs().filter(p => !gone.has(p.id)).reverse();
   $('lay').replaceChildren(...[...list.map(p => ['pack:' + p.id, p.name, p]), ...LAYERS].map(([id, name, p]) => {
     const l = document.createElement('label'), c = Object.assign(document.createElement('input'), { type: 'checkbox', checked: on.has(id) }), s = document.createElement('span');
-    s.textContent = name;
+    s.textContent = name; if (p) l.dataset.id = p.id;
     c.onchange = () => {
       c.checked ? on.add(id) : on.delete(id); go();
       // ticking an imported picture while it is out of sight, or too small to make out, goes to it; otherwise the view stays for comparing
@@ -290,7 +293,7 @@ function apply() {
     l.append(c, s);
     if (p && list.length > 1) for (const up of [true, false]) {
       const b = Object.assign(document.createElement('button'), { type: 'button', textContent: up ? '▲' : '▼', className: 'quiet' });
-      b.setAttribute('aria-label', up ? '上移' : '下移');
+      b.setAttribute('aria-label', (up ? '上移 ' : '下移 ') + name);
       b.disabled = p === (up ? list[0] : list[list.length - 1]);
       b.onclick = e => { e.preventDefault(); movePack(p.id, up); };
       l.append(b);
@@ -490,11 +493,21 @@ async function drawAreas() {
   map.getSource('saved') ? show() : map.once('load', show);
 }
 // The sheet is a step in the browser history, so the phone's back button closes it instead of leaving the app
-function closeSheet() { $('sheet').hidden = true; if (history.state?.sheet) history.back(); }
+function closeSheet() {
+  if ($('sheet').contains(document.activeElement)) $('bdl').focus();      // keyboard users are not left nowhere
+  $('sheet').hidden = true; if (history.state?.sheet) history.back();
+}
+const closeLayers = () => { $('lay').hidden = true; $('blay').setAttribute('aria-expanded', false); };
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!$('sheet').hidden) closeSheet();
+  else if (!$('lay').hidden) { closeLayers(); $('blay').focus(); }
+});
 addEventListener('popstate', () => { $('sheet').hidden = true; });
 if (history.state?.sheet) history.back();        // reloaded with the sheet open: drop its leftover history step
 $('bdl').onclick = () => {
   $('info').hidden = true; pin?.remove(); $('sheet').hidden = false; $('msg').textContent = '';
+  if (innerWidth < 800) closeLayers();            // on a phone the page would lie over the list
   if (!history.state?.sheet) history.pushState({ sheet: 1 }, '');
   showEstimate(); drawAreas();
 };
@@ -597,6 +610,7 @@ async function importPack(file) {
   const ac = new AbortController(); job = ac;
   const id = Date.now().toString(36), name = file.name.replace(/\.[^.]+$/, '').slice(0, 60);
   $('info').hidden = true; pin?.remove(); $('sheet').hidden = false;
+  if (innerWidth < 800) closeLayers();
   if (!history.state?.sheet) history.pushState({ sheet: 1 }, '');
   $('go').disabled = true; $('prog').hidden = false; $('bar').value = 0; $('progt').textContent = name; $('msg').textContent = '';
   navigator.storage?.persist?.();
@@ -621,7 +635,7 @@ async function drawPacks() {
   for (const p of cache ? packs() : []) if (p.k && !await cache.match(p.k)) lost.add(p.id);
   gone = lost;
   if (gone.size) apply();
-  $('plist').replaceChildren(...packs().map(p => {
+  $('plist').replaceChildren(...packs().reverse().map(p => {        // same order as the layer list
     const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
     const btn = (text, fn) => { const b = Object.assign(document.createElement('button'), { textContent: text, className: 'quiet' }); b.onclick = fn; return b; };
     d.textContent = p.name; s.textContent = `${km(p.box)}，${mb(p.bytes)}，${new Date(p.at).toLocaleDateString('zh-TW')}` + (gone.has(p.id) ? '，圖檔已被手機清除' : ''); d.append(s);
@@ -670,9 +684,11 @@ $('file').onchange = async e => {
     tracks = [...tracks.filter(t => !again.has(t.name)), ...added]; kept = save(K_TRACKS, tracks); drawTracks();
     map.fitBounds(boundsOf(added.flatMap(t => t.features)), { padding: 50, maxZoom: 15 });
   }
-  if (maps.length) { closeSheet(); for (const m of maps) on.add('pack:' + m.id); apply(); map.fitBounds(maps[maps.length - 1].box, { padding: 30 }); }
+  if (maps.length) { for (const m of maps) on.add('pack:' + m.id); apply(); map.fitBounds(maps[maps.length - 1].box, { padding: 30 }); }
+  // something came in: show the map. Nothing did: stay on the page and say why there, where the person is looking
+  if (maps.length || added.length) closeSheet();
   const n = added.flatMap(t => t.features), lines = n.filter(f => f.geometry.type === 'LineString').length;
-  say((maps.length ? `已匯入圖資「${maps.map(m => m.name).join('」「')}」。` : '') + notes.join('')
+  ($('sheet').hidden ? say : t => { $('msg').textContent = t; })((maps.length ? `已匯入圖資「${maps.map(m => m.name).join('」「')}」。` : '') + notes.join('')
     + (added.length ? `已匯入 ${lines} 條路線、${n.length - lines} 個點。` : '')
     + (kept ? '' : '手機儲存空間不足，這次匯入的軌跡在重新開啟後會消失。')
     + (far.length ? `「${far.join('」「')}」不在臺灣範圍內。` : '')
