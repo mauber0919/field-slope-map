@@ -559,9 +559,10 @@ async function dropPack(id) {
 }
 const showPacks = () => map.getSource('pack')?.setTiles([`pack://{z}/{x}/{y}?${Date.now()}`]);     // a new address makes the map ask again
 // every imported picture is one more choice in the menu, under its file name
-function listPacks() {
+function listPacks(gone = new Set()) {
   for (const o of [...$('base').options]) if (o.value.startsWith('pack:')) o.remove();
-  for (const p of packs()) $('base').add(new Option(p.name, 'pack:' + p.id));
+  for (const p of packs()) if (!gone.has(p.id)) $('base').add(new Option(p.name, 'pack:' + p.id));
+  if (gone.has(base.slice(5))) setBase('slope');
   $('base').value = base;
 }
 async function importPack(file) {
@@ -572,24 +573,31 @@ async function importPack(file) {
   if (!history.state?.sheet) history.pushState({ sheet: 1 }, '');
   $('go').disabled = true; $('prog').hidden = false; $('bar').value = 0; $('progt').textContent = name; $('msg').textContent = '';
   navigator.storage?.persist?.();
+  // converting a large picture takes minutes: keep the screen on, or the phone suspends the page half way
+  const awake = await navigator.wakeLock?.request('screen').catch(() => null);
+  let first;
   try {
     const cache = await store(), url = (z, x, y) => `${PACK}${id}/${z}/${x}/${y}`;
-    const made = await tiffToTiles(file, twd97, (z, x, y, b) => cache.put(url(z, x, y), new Response(b)),
-      async (z, x, y) => { const h = await cache.match(url(z, x, y)); return h ? h.blob() : null; }, v => { $('bar').value = v; }, ac.signal);
+    const made = await tiffToTiles(file, twd97, (z, x, y, b) => { first ||= url(z, x, y); return cache.put(url(z, x, y), new Response(b)); },
+      async (z, x, y) => { const h = await cache.match(url(z, x, y)); return h ? h.blob() : null; }, v => { $('bar').value = v; $('progt').textContent = `${name}　${Math.round(v * 100)}%`; }, ac.signal);
     const old = packs().filter(p => p.name === name);             // a file imported again replaces its earlier copy
-    const kept = save(K_PACKS, [...packs().filter(p => p.name !== name), { id, name, ...made, at: Date.now() }]);
+    const kept = save(K_PACKS, [...packs().filter(p => p.name !== name), { id, name, ...made, k: first, at: Date.now() }]);
     for (const p of old) await dropPack(p.id);
     return { id, name, box: made.box, kept };
   } catch (e) { await dropPack(id); throw e; }
-  finally { job = null; $('prog').hidden = true; showEstimate(); drawPacks(); }
+  finally { awake?.release().catch(() => {}); job = null; $('prog').hidden = true; showEstimate(); drawPacks(); }
 }
-function drawPacks() {
+async function drawPacks() {
   listPacks();
+  // phones clear stored pictures when short of space; say so instead of showing an empty map
+  const cache = await store().catch(() => null), gone = new Set();
+  for (const p of cache ? packs() : []) if (p.k && !await cache.match(p.k)) gone.add(p.id);
+  if (gone.size) listPacks(gone);
   $('plist').replaceChildren(...packs().map(p => {
     const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
     const btn = (text, fn) => { const b = Object.assign(document.createElement('button'), { textContent: text, className: 'quiet' }); b.onclick = fn; return b; };
-    d.textContent = p.name; s.textContent = `${km(p.box)}，${mb(p.bytes)}，${new Date(p.at).toLocaleDateString('zh-TW')}`; d.append(s);
-    li.append(d, btn('前往', () => { closeSheet(); setBase('pack:' + p.id); map.fitBounds(p.box, { padding: 30 }); }),
+    d.textContent = p.name; s.textContent = `${km(p.box)}，${mb(p.bytes)}，${new Date(p.at).toLocaleDateString('zh-TW')}` + (gone.has(p.id) ? '，圖檔已被手機清除' : ''); d.append(s);
+    li.append(d, ...(gone.has(p.id) ? [] : [btn('前往', () => { closeSheet(); setBase('pack:' + p.id); map.fitBounds(p.box, { padding: 30 }); })]),
       btn('刪除', async () => {
         if (job) { $('msg').textContent = '處理中，請稍後再刪除。'; return; }
         if (!confirm(`移除「${p.name}」？`)) return;
@@ -603,7 +611,7 @@ function drawPacks() {
 }
 const PACK_ERR = { bigtiff: '檔案超過 4 GB 的格式（BigTIFF）不支援', kind: '只支援 8 位元的彩色或灰階 TIF，匯出時請勾選 Use Renderer', compression: '壓縮方式不支援，請改用 LZW 或 JPEG',
   'no position': '檔案裡沒有坐標資訊', crs: '坐標系統不支援，請用 TWD97（TWD_1997_TM_Taiwan）匯出', twd67: '坐標是 TWD67，請改用 TWD97 匯出', far: '不在臺灣範圍內',
-  stopped: '已取消', busy: '正在下載或轉換，請等它完成' };
+  strips: '檔案的內部分塊太大，請用 ArcGIS Pro 重新匯出', stopped: '已取消', busy: '正在下載或轉換，請等它完成' };
 $('btrk').onclick = () => $('file').click();
 $('file').onchange = async e => {
   const say = t => { pin?.remove(); $('infot').textContent = t; $('info').hidden = false; };
@@ -641,9 +649,13 @@ $('file').onchange = async e => {
     + (added.length ? `已匯入 ${lines} 條路線、${n.length - lines} 個點。` : '')
     + (kept ? '' : '手機儲存空間不足，這次匯入的軌跡在重新開啟後會消失。')
     + (far.length ? `「${far.join('」「')}」不在臺灣範圍內。` : '')
-    + (bad.length ? `讀不到「${bad.join('」「')}」。請確認是 GPX、KML 或 KMZ 檔。` : ''));
+    + (bad.length ? `讀不到「${bad.join('」「')}」。請確認是 GPX、KML、KMZ 或 TIF 檔。` : ''));
 };
 drawTracks(); drawPacks();
+store().then(async c => {
+  const mine = new Set(packs().map(p => p.id));
+  for (const k of await c.keys()) if (k.url.startsWith(PACK) && !job && !mine.has(k.url.slice(PACK.length).split('/')[0])) await c.delete(k);
+}).catch(() => {});
 
 /* ---------- start ---------- */
 const net = () => { $('net').textContent = navigator.onLine ? '' : '離線'; if (!$('sheet').hidden) showEstimate(); };

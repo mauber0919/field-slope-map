@@ -53,8 +53,10 @@ async function openTiff(file) {
   let tw, th, offs, lens;
   if (tags[322]) { tw = (await get(322))[0]; th = (await get(323))[0]; offs = await get(324); lens = await get(325); }
   else { tw = width; th = Math.min((await get(278, [height]))[0], height); offs = await get(273); lens = await get(279); }
-  const across = Math.ceil(width / tw), colour = photo === 2 ? 3 : 1, alpha = spp > colour && extra.length ? colour : -1;
+  const across = Math.ceil(width / tw), colour = photo === 2 ? 3 : 1, alpha = spp > colour && (extra[0] === 1 || extra[0] === 2) ? colour : -1;
 
+  // without a see-through band, the "no data" value written by GIS software marks the empty surroundings (exact only in lossless files)
+  const none = alpha < 0 && !jpeg && tags[42113] ? parseFloat(await get(42113)) : NaN;
   // where it is on the ground
   const scale = await get(33550, null), tie = await get(33922, null), keys = await get(34735, []), ascii = await get(34737, '');
   if (!scale || !tie) throw new Error('no position');
@@ -65,11 +67,12 @@ async function openTiff(file) {
   let crs;
   if (model === 2 || (Math.abs(ox) <= 180 && Math.abs(oy) <= 90)) crs = 'lonlat';
   else if ([3857, 102100, 900913].includes(pcs)) crs = 'mercator';
-  else if (pcs === 3826 || (ox > 90000 && ox < 420000 && oy > 2300000 && oy < 2950000)) crs = 'tm2';
+  else if (pcs === 3826 || ((pcs === 0 || pcs === 32767) && ox > 90000 && ox < 420000 && oy > 2300000 && oy < 2950000)) crs = 'tm2';
   else throw new Error('crs');
 
   // one block of the picture as RGBA; the few most recent ones are kept because neighbouring map tiles share them
-  const kept = new Map();
+  const kept = new Map(), room = Math.max(12, Math.floor(64e6 / (tw * Math.min(th, height) * 4)));
+  if (tw * Math.min(th, height) > 40e6) throw new Error('strips');
   async function block(i) {
     if (kept.has(i)) { const v = kept.get(i); kept.delete(i); kept.set(i, v); return v; }
     const bw = tw, bh = tags[322] ? th : Math.min(th, height - i * th), raw = new Uint8Array(await file.slice(offs[i], offs[i] + lens[i]).arrayBuffer()), need = bw * bh * spp;
@@ -81,7 +84,7 @@ async function openTiff(file) {
       jc.width = bw; jc.height = bh; jg.drawImage(bmp, 0, 0); bmp.close?.();
       const out = new Uint8Array(jg.getImageData(0, 0, bw, bh).data.buffer);
       kept.set(i, out);
-      if (kept.size > 300) kept.delete(kept.keys().next().value);
+      if (kept.size > room) kept.delete(kept.keys().next().value);
       return out;
     }
     let px = comp === 1 ? raw : comp === 5 ? lzwDecode(raw, need)
@@ -92,10 +95,10 @@ async function openTiff(file) {
       if (photo === 2) { out[p * 4] = px[q]; out[p * 4 + 1] = px[q + 1]; out[p * 4 + 2] = px[q + 2]; }
       else if (photo === 3 && cmap) { const c = px[q], m = cmap.length / 3; out[p * 4] = cmap[c] >> 8; out[p * 4 + 1] = cmap[m + c] >> 8; out[p * 4 + 2] = cmap[2 * m + c] >> 8; }
       else out[p * 4] = out[p * 4 + 1] = out[p * 4 + 2] = px[q];
-      out[p * 4 + 3] = alpha < 0 ? 255 : px[q + alpha];
+      out[p * 4 + 3] = alpha >= 0 ? px[q + alpha] : px[q] === none && (colour === 1 || (px[q + 1] === none && px[q + 2] === none)) ? 0 : 255;
     }
     kept.set(i, out);
-    if (kept.size > 300) kept.delete(kept.keys().next().value);
+    if (kept.size > room) kept.delete(kept.keys().next().value);
     return out;
   }
   return { width, height, tw, th, across, ox, oy, sx: scale[0], sy: scale[1], crs, block };
