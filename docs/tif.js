@@ -1,7 +1,7 @@
 'use strict';
 /* Reads a georeferenced TIFF picked on the device and cuts it into map tiles, all in the browser.
    Handles what GIS software normally exports: 8-bit RGB, RGBA, grey or palette; tiles or strips;
-   no compression, LZW or deflate. */
+   no compression, LZW, deflate or JPEG (the usual choice for air photos). */
 
 // TIFF-flavoured LZW: codes are packed high bit first and grow one code early
 function lzwDecode(src, outLen) {
@@ -44,9 +44,12 @@ async function openTiff(file) {
   const get = async (t, dflt) => tags[t] ? tags[t]() : dflt;
   const width = (await get(256))[0], height = (await get(257))[0], bits = await get(258, [1]), comp = (await get(259, [1]))[0];
   const photo = (await get(262, [1]))[0], spp = (await get(277, [1]))[0], planar = (await get(284, [1]))[0], pred = (await get(317, [1]))[0];
-  const extra = await get(338, []), cmap = await get(320, null);
-  if (bits.some(b => b !== 8) || planar !== 1 || ![1, 2, 3].includes(photo) || (photo === 2 && spp < 3)) throw new Error('kind');
-  if (![1, 5, 8, 32946].includes(comp)) throw new Error('compression');
+  const extra = await get(338, []), cmap = await get(320, null), jpeg = comp === 7;
+  if (bits.some(b => b !== 8) || planar !== 1 || ![1, 2, 3, 6].includes(photo) || (photo === 2 && spp < 3) || (photo === 6 && !jpeg) || (jpeg && spp !== 3)) throw new Error('kind');
+  if (![1, 5, 7, 8, 32946].includes(comp)) throw new Error('compression');
+  // JPEG blocks share one set of tables kept apart from them; each block becomes a small JPEG the browser can read
+  const tables = jpeg && tags[347] ? Uint8Array.from(await get(347)) : null;
+  const jc = jpeg ? document.createElement('canvas') : null, jg = jc?.getContext('2d', { willReadFrequently: true });
   let tw, th, offs, lens;
   if (tags[322]) { tw = (await get(322))[0]; th = (await get(323))[0]; offs = await get(324); lens = await get(325); }
   else { tw = width; th = Math.min((await get(278, [height]))[0], height); offs = await get(273); lens = await get(279); }
@@ -70,6 +73,17 @@ async function openTiff(file) {
   async function block(i) {
     if (kept.has(i)) { const v = kept.get(i); kept.delete(i); kept.set(i, v); return v; }
     const bw = tw, bh = tags[322] ? th : Math.min(th, height - i * th), raw = new Uint8Array(await file.slice(offs[i], offs[i] + lens[i]).arrayBuffer()), need = bw * bh * spp;
+    if (jpeg) {
+      // colours stored as plain RGB need a note saying so, or the browser reads them as YCbCr
+      const note = photo === 2 ? Uint8Array.of(0xff, 0xee, 0, 14, 65, 100, 111, 98, 101, 0, 100, 0, 0, 0, 0, 0) : new Uint8Array(0);
+      const bmp = await createImageBitmap(new Blob([Uint8Array.of(0xff, 0xd8), note, tables ? tables.subarray(2, tables.length - 2) : new Uint8Array(0),
+        raw[0] === 0xff && raw[1] === 0xd8 ? raw.subarray(2) : raw], { type: 'image/jpeg' }));
+      jc.width = bw; jc.height = bh; jg.drawImage(bmp, 0, 0); bmp.close?.();
+      const out = new Uint8Array(jg.getImageData(0, 0, bw, bh).data.buffer);
+      kept.set(i, out);
+      if (kept.size > 300) kept.delete(kept.keys().next().value);
+      return out;
+    }
     let px = comp === 1 ? raw : comp === 5 ? lzwDecode(raw, need)
       : new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
     if (pred === 2) { px = px.slice(); for (let r = 0; r < bh; r++) for (let k = r * bw * spp + spp, end = (r + 1) * bw * spp; k < end; k++) px[k] += px[k - spp]; }
@@ -107,7 +121,7 @@ async function tiffToTiles(file, fwd, put, getBlob, progress, signal) {
   if (!(box[0] > 118.5 && box[2] < 123.5 && box[1] > 20.8 && box[3] < 26.5)) throw new Error('far');
   // finest level: the first whose pixels are no more than about 1.2 times the picture's
   const metres = t.crs === 'lonlat' ? t.sx * 111320 * Math.cos(box[1] * R) : t.crs === 'mercator' ? t.sx * Math.cos(box[1] * R) : t.sx;
-  const zmax = Math.max(10, Math.min(18, Math.ceil(Math.log2(156543.034 * Math.cos(box[1] * R) / metres) - 0.27)));
+  const zmax = Math.max(10, Math.min(21, Math.ceil(Math.log2(156543.034 * Math.cos(box[1] * R) / metres) - 0.27)));
   const zmin = Math.max(8, zmax - Math.ceil(Math.log2(Math.max(t.width, t.height) / 256)) - 1);
   const range = z => [Math.floor((box[0] + 180) / 360 * 2 ** z), Math.floor((1 - Math.asinh(Math.tan(box[3] * R)) / Math.PI) / 2 * 2 ** z),
     Math.floor((box[2] + 180) / 360 * 2 ** z), Math.floor((1 - Math.asinh(Math.tan(box[1] * R)) / Math.PI) / 2 * 2 ** z)];

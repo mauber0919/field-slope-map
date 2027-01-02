@@ -98,7 +98,7 @@ async function tileOrCoarser(kind, key, minz, isDem, signal) {
 }
 for (const kind of ['slope', 'geo', 'emap', 'photo', 'label']) maplibregl.addProtocol(kind, async (p, ac) =>
   ({ data: await tileOrCoarser(kind, p.url.slice(kind.length + 3), SLOPE_Z[0], false, ac.signal) }));
-// Imported map pictures: the newest one that has the tile wins; past its finest level the tile is enlarged
+// Imported map pictures: the one chosen in the menu is drawn; past its finest level the tile is enlarged
 const packs = () => { const a = load(K_PACKS, []); return Array.isArray(a) ? a.filter(p => p && okBox(p.box) && Array.isArray(p.z)) : []; };
 let clearTile;
 const blankTile = () => (clearTile ||= new Promise(done => {
@@ -106,7 +106,7 @@ const blankTile = () => (clearTile ||= new Promise(done => {
 })).then(b => b.slice(0));
 maplibregl.addProtocol('pack', async p => {
   const [z, x, y] = p.url.slice(7).split('?')[0].split('/').map(Number), cache = await store().catch(() => null);
-  for (const k of cache ? packs().reverse() : []) {
+  for (const k of cache ? packs().filter(q => 'pack:' + q.id === base) : []) {
     if (z < k.z[0]) continue;
     const up = Math.max(0, z - k.z[1]), n = 2 ** up, zz = z - up, xx = Math.floor(x / n), yy = Math.floor(y / n);
     if (tx(k.box[2], zz) < xx || tx(k.box[0], zz) >= xx + 1 || ty(k.box[1], zz) < yy || ty(k.box[3], zz) >= yy + 1) continue;
@@ -161,12 +161,12 @@ const start = seen && Array.isArray(seen.c) && seen.c.length === 2 && seen.c[0] 
   ? seen : { c: [121.0, 23.7], z: 7.5 };
 // Every visit starts on the slope map (the owner's choice); the menu only changes it for this visit
 let base = 'slope';
-// an imported map picture takes the place of the slope map where it has data, so it shows whenever the slope map does
-const vis = id => BASES[base].includes(id === 'pack' ? 'slope' : id) ? 'visible' : 'none';
+// an imported map picture is its own choice in the menu, drawn over the slope map so the surroundings stay visible
+const vis = id => (base.startsWith('pack:') ? ['slope', 'pack'] : BASES[base]).includes(id) ? 'visible' : 'none';
 const map = new maplibregl.Map({
   aroundCenter: false,       // dragging sideways turns the same way wherever the pointer is, as in desktop GIS
   // tilting is only allowed in 3D (set3d raises maxPitch), so a 2D view is always straight down
-  container: 'map', center: start.c, zoom: start.z, minZoom: 6, maxZoom: 18, maxPitch: 0,
+  container: 'map', center: start.c, zoom: start.z, minZoom: 6, maxZoom: 21, maxPitch: 0,
   maxBounds: [[118.5, 20.8], [123.5, 26.5]], attributionControl: false, fadeDuration: 0,
   pixelRatio: Math.min(devicePixelRatio, 2),       // phones with 3x screens draw much faster at 2x and look nearly the same
   style: {
@@ -179,7 +179,7 @@ const map = new maplibregl.Map({
       emap: { type: 'raster', tiles: ['emap://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '電子地圖：內政部國土測繪中心' },
       photo: { type: 'raster', tiles: ['photo://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19, attribution: '正射影像：內政部國土測繪中心' },
       label: { type: 'raster', tiles: ['label://{z}/{x}/{y}'], tileSize: 256, maxzoom: 19 },
-      pack: { type: 'raster', tiles: ['pack://{z}/{x}/{y}'], tileSize: 256, minzoom: 8, maxzoom: 19 },
+      pack: { type: 'raster', tiles: ['pack://{z}/{x}/{y}'], tileSize: 256, minzoom: 8, maxzoom: 21 },
       dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 13, encoding: 'terrarium', attribution: '地形：內政部 20m DEM' },
       gap: { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [GAP] } } },
       saved: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
@@ -252,8 +252,9 @@ map.getCanvas().addEventListener('mousedown', e => {
 });
 
 function setBase(name) {
-  if (!Object.hasOwn(BASES, name)) name = 'slope';
+  if (!Object.hasOwn(BASES, name) && !packs().some(p => 'pack:' + p.id === name)) name = 'slope';
   $('base').value = base = name;
+  if (name.startsWith('pack:')) showPacks();
   const go = () => { for (const id of ['slope', 'pack', 'geo', 'emap', 'photo', 'label']) map.setLayoutProperty(id, 'visibility', vis(id)); };
   map.style?._loaded ? go() : map.once('styledata', go);
 }
@@ -552,6 +553,12 @@ async function dropPack(id) {
   for (const k of c ? await c.keys() : []) if (k.url.startsWith(`${PACK}${id}/`)) await c.delete(k);
 }
 const showPacks = () => map.getSource('pack')?.setTiles([`pack://{z}/{x}/{y}?${Date.now()}`]);     // a new address makes the map ask again
+// every imported picture is one more choice in the menu, under its file name
+function listPacks() {
+  for (const o of [...$('base').options]) if (o.value.startsWith('pack:')) o.remove();
+  for (const p of packs()) $('base').add(new Option(p.name, 'pack:' + p.id));
+  $('base').value = base;
+}
 async function importPack(file) {
   if (job) throw new Error('busy');
   const ac = new AbortController(); job = ac;
@@ -567,26 +574,29 @@ async function importPack(file) {
     const old = packs().filter(p => p.name === name);             // a file imported again replaces its earlier copy
     const kept = save(K_PACKS, [...packs().filter(p => p.name !== name), { id, name, ...made, at: Date.now() }]);
     for (const p of old) await dropPack(p.id);
-    return { name, box: made.box, kept };
+    return { id, name, box: made.box, kept };
   } catch (e) { await dropPack(id); throw e; }
-  finally { job = null; $('prog').hidden = true; showEstimate(); drawPacks(); showPacks(); }
+  finally { job = null; $('prog').hidden = true; showEstimate(); drawPacks(); }
 }
 function drawPacks() {
+  listPacks();
   $('plist').replaceChildren(...packs().map(p => {
     const li = document.createElement('li'), d = document.createElement('div'), s = document.createElement('small');
     const btn = (text, fn) => { const b = Object.assign(document.createElement('button'), { textContent: text, className: 'quiet' }); b.onclick = fn; return b; };
     d.textContent = p.name; s.textContent = `${km(p.box)}，${mb(p.bytes)}，${new Date(p.at).toLocaleDateString('zh-TW')}`; d.append(s);
-    li.append(d, btn('前往', () => { closeSheet(); map.fitBounds(p.box, { padding: 30 }); }),
+    li.append(d, btn('前往', () => { closeSheet(); setBase('pack:' + p.id); map.fitBounds(p.box, { padding: 30 }); }),
       btn('刪除', async () => {
         if (job) { $('msg').textContent = '處理中，請稍後再刪除。'; return; }
         if (!confirm(`移除「${p.name}」？`)) return;
-        save(K_PACKS, packs().filter(q => q.id !== p.id)); drawPacks(); showPacks(); await dropPack(p.id);
+        save(K_PACKS, packs().filter(q => q.id !== p.id));
+        if (base === 'pack:' + p.id) setBase('slope');
+        drawPacks(); await dropPack(p.id);
       }));
     return li;
   }));
   if (!packs().length) $('plist').innerHTML = '<li>還沒有匯入圖資。</li>';
 }
-const PACK_ERR = { bigtiff: '檔案超過 4 GB 的格式（BigTIFF）不支援', kind: '只支援 8 位元的彩色或灰階 TIF，匯出時請勾選 Use Renderer', compression: '壓縮方式不支援，請改用 LZW 或不壓縮',
+const PACK_ERR = { bigtiff: '檔案超過 4 GB 的格式（BigTIFF）不支援', kind: '只支援 8 位元的彩色或灰階 TIF，匯出時請勾選 Use Renderer', compression: '壓縮方式不支援，請改用 LZW 或 JPEG',
   'no position': '檔案裡沒有坐標資訊', crs: '坐標系統不支援，請用 TWD97（TWD_1997_TM_Taiwan）匯出', twd67: '坐標是 TWD67，請改用 TWD97 匯出', far: '不在臺灣範圍內',
   stopped: '已取消', busy: '正在下載或轉換，請等它完成' };
 $('btrk').onclick = () => $('file').click();
@@ -620,7 +630,7 @@ $('file').onchange = async e => {
     tracks = [...tracks.filter(t => !again.has(t.name)), ...added]; kept = save(K_TRACKS, tracks); drawTracks();
     map.fitBounds(boundsOf(added.flatMap(t => t.features)), { padding: 50, maxZoom: 15 });
   }
-  if (maps.length) { closeSheet(); map.fitBounds(frame(maps.map(m => m.box)), { padding: 30 }); }
+  if (maps.length) { const m = maps[maps.length - 1]; closeSheet(); setBase('pack:' + m.id); map.fitBounds(m.box, { padding: 30 }); }
   const n = added.flatMap(t => t.features), lines = n.filter(f => f.geometry.type === 'LineString').length;
   say((maps.length ? `已匯入圖資「${maps.map(m => m.name).join('」「')}」。` : '') + notes.join('')
     + (added.length ? `已匯入 ${lines} 條路線、${n.length - lines} 個點。` : '')
